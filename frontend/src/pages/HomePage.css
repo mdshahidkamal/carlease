@@ -255,8 +255,9 @@
 .ride-amount dt { color: #ff858d; }
 .ride-amount dd { font-size: 22px; }
 .ride-preferences dd { font-weight: 400; }
-.ride-dialog-footer { display: flex; justify-content: flex-end; padding: 12px 20px; border-top: 1px solid rgba(255, 255, 255, .1); }
+.ride-dialog-footer { display: flex; justify-content: flex-end; gap: 10px; padding: 12px 20px; border-top: 1px solid rgba(255, 255, 255, .1); }
 .ride-dialog-footer button { padding: 9px 24px; border: 1px solid rgba(255, 255, 255, .2); border-radius: 8px; background: #25262a; color: #f8f8f8; cursor: pointer; font: inherit; font-weight: 650; }
+.ride-dialog-footer button:disabled { opacity: .5; cursor: not-allowed; }
 .ride-retry { border: 0; background: transparent; color: #ff858d; cursor: pointer; font: inherit; text-decoration: underline; }
 @media (max-width: 480px) {
   .ride-dialog-heading { flex-wrap: wrap; gap: 10px; padding: 14px; }

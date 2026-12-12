@@ -31,6 +31,114 @@ public class BookingsControllerTests
 
         Assert.IsType<UnauthorizedObjectResult>((await controller.GetMyBookings(CancellationToken.None)).Result);
         Assert.IsType<UnauthorizedObjectResult>((await controller.GetMyBooking("RLEARL", CancellationToken.None)).Result);
+        Assert.IsType<UnauthorizedObjectResult>(await controller.Cancel("RLEARL", new(BookingStatuses.PendingReview), CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData("PENDING_REVIEW")]
+    [InlineData("CONFIRMED")]
+    public async Task Cancel_UpdatesOwnedBookingAndWritesHistory(string initialStatus)
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        var (controller, _, customer) = await CreateAuthenticatedController(db);
+        var booking = new Booking { Customer = customer, BookingReference = "RLCANCEL", Status = initialStatus, PickupDateTime = DateTime.UtcNow.AddDays(1) };
+        db.Bookings.Add(booking);
+        await db.SaveChangesAsync();
+        var before = DateTime.UtcNow;
+
+        Assert.IsType<NoContentResult>(await controller.Cancel(booking.BookingReference, new(initialStatus), CancellationToken.None));
+
+        db.ChangeTracker.Clear();
+        Assert.Equal(BookingStatuses.UserCancelled, (await db.Bookings.SingleAsync()).Status);
+        var history = Assert.Single(await db.BookingStatusHistories.ToListAsync());
+        Assert.Equal(booking.Id, history.BookingId);
+        Assert.Equal(initialStatus, history.PreviousStatus);
+        Assert.Equal(BookingStatuses.UserCancelled, history.NewStatus);
+        Assert.Equal("CUSTOMER_CANCELLATION", history.Reason);
+        Assert.Equal($"CUSTOMER:{customer.Id}", history.ChangedBy);
+        Assert.InRange(DateTime.SpecifyKind(history.ChangedAtUtc, DateTimeKind.Utc), before, DateTime.UtcNow);
+        var details = Assert.IsType<CustomerBookingDetails>(Assert.IsType<OkObjectResult>((await controller.GetMyBooking(booking.BookingReference, CancellationToken.None)).Result).Value);
+        var list = Assert.IsType<List<CustomerBookingSummary>>(Assert.IsType<OkObjectResult>((await controller.GetMyBookings(CancellationToken.None)).Result).Value);
+        Assert.Equal(BookingStatuses.UserCancelled, details.Status);
+        Assert.Equal(BookingStatuses.UserCancelled, Assert.Single(list).Status);
+    }
+
+    [Theory]
+    [InlineData("ACTIVE")]
+    [InlineData("COMPLETED")]
+    [InlineData("REJECTED")]
+    [InlineData("AUTO_REJECTED")]
+    [InlineData("USER_CANCELLED")]
+    public async Task Cancel_RejectsIneligibleStatus(string status)
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        var (controller, _, customer) = await CreateAuthenticatedController(db);
+        db.Bookings.Add(new Booking { Customer = customer, BookingReference = "RLTEST", Status = status });
+        await db.SaveChangesAsync();
+
+        Assert.IsType<BadRequestObjectResult>(await controller.Cancel("RLTEST", new(status), CancellationToken.None));
+        db.ChangeTracker.Clear();
+        Assert.Equal(status, (await db.Bookings.SingleAsync()).Status);
+        Assert.Empty(await db.BookingStatusHistories.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Cancel_RejectsOtherCustomerAndStaleStatus()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        var (controller, _, customer) = await CreateAuthenticatedController(db);
+        var other = new Customer { CustomerName = "Other", Phone = "222" };
+        db.Bookings.AddRange(new Booking { Customer = customer, BookingReference = "RLOWN", Status = "CONFIRMED" },
+            new Booking { Customer = other, BookingReference = "RLOTHER", Status = "PENDING_REVIEW" });
+        await db.SaveChangesAsync();
+
+        Assert.IsType<NotFoundObjectResult>(await controller.Cancel("RLOTHER", new("PENDING_REVIEW"), CancellationToken.None));
+        Assert.IsType<NotFoundObjectResult>(await controller.Cancel("MISSING", new("PENDING_REVIEW"), CancellationToken.None));
+        Assert.IsType<ConflictObjectResult>(await controller.Cancel("RLOWN", new("PENDING_REVIEW"), CancellationToken.None));
+        db.ChangeTracker.Clear();
+        Assert.Equal("CONFIRMED", (await db.Bookings.SingleAsync(x => x.BookingReference == "RLOWN")).Status);
+        Assert.Equal("PENDING_REVIEW", (await db.Bookings.SingleAsync(x => x.BookingReference == "RLOTHER")).Status);
+        Assert.Empty(await db.BookingStatusHistories.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Cancel_RollsBackStatusWhenHistoryInsertFails()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        var (controller, _, customer) = await CreateAuthenticatedController(db);
+        db.Bookings.Add(new Booking { Customer = customer, BookingReference = "RLTEST", Status = "PENDING_REVIEW" });
+        await db.SaveChangesAsync();
+        await db.Database.ExecuteSqlRawAsync("CREATE TRIGGER reject_history BEFORE INSERT ON \"BookingStatusHistory\" BEGIN SELECT RAISE(ABORT, 'history failure'); END;");
+
+        await Assert.ThrowsAsync<DbUpdateException>(() => controller.Cancel("RLTEST", new("PENDING_REVIEW"), CancellationToken.None));
+        db.ChangeTracker.Clear();
+        Assert.Equal("PENDING_REVIEW", (await db.Bookings.SingleAsync()).Status);
+        Assert.Empty(await db.BookingStatusHistories.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Cancel_ReturnsConflictWhenConditionalUpdateDoesNotApply()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        var (controller, _, customer) = await CreateAuthenticatedController(db);
+        db.Bookings.Add(new Booking { Customer = customer, BookingReference = "RLTEST", Status = "PENDING_REVIEW" });
+        await db.SaveChangesAsync();
+        await db.Database.ExecuteSqlRawAsync("CREATE TRIGGER skip_cancel BEFORE UPDATE OF \"Status\" ON \"Bookings\" BEGIN SELECT RAISE(IGNORE); END;");
+
+        Assert.IsType<ConflictObjectResult>(await controller.Cancel("RLTEST", new("PENDING_REVIEW"), CancellationToken.None));
+        db.ChangeTracker.Clear();
+        Assert.Equal("PENDING_REVIEW", (await db.Bookings.SingleAsync()).Status);
+        Assert.Empty(await db.BookingStatusHistories.ToListAsync());
     }
 
     [Fact]

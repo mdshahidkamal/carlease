@@ -59,6 +59,7 @@ public class AdminBookingStatusTests
     [InlineData("ACTIVE", "REJECTED")]
     [InlineData("COMPLETED", "ACTIVE")]
     [InlineData("REJECTED", "CONFIRMED")]
+    [InlineData("USER_CANCELLED", "CONFIRMED")]
     [InlineData("NO_SHOW", "COMPLETED")]
     [InlineData("PENDING_REVIEW", "DECLINED")]
     public async Task UpdateStatus_RejectsInvalidTransitions(string initial, string next)

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { authApiBaseUrl } from '../auth/api'
+import { customerBookingStatus } from './bookingStatus'
 
 interface BookingDetails {
   bookingReference: string
@@ -34,10 +35,13 @@ function RideIcon({ name }: { name: RideIconName }) {
   return <svg className="ride-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={iconPaths[name]} /></svg>
 }
 
-export default function BookingDetailsDialog({ reference, onClose }: { reference: string; onClose: () => void }) {
+export default function BookingDetailsDialog({ reference, onClose, onCancelled }: { reference: string; onClose: () => void; onCancelled: (reference: string) => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [state, setState] = useState<DetailsState>({ type: 'loading' })
   const [attempt, setAttempt] = useState(0)
+  const [cancelling, setCancelling] = useState(false)
+  const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
+  const [stale, setStale] = useState(false)
 
   useEffect(() => {
     if (!dialog.current?.open) dialog.current?.showModal()
@@ -58,14 +62,45 @@ export default function BookingDetailsDialog({ reference, onClose }: { reference
     return () => controller.abort()
   }, [reference, attempt])
 
+  async function cancelRide() {
+    if (state.type !== 'loaded' || cancelling || stale) return
+    if (!window.confirm(`Cancel ride ${reference}? Please confirm you want to cancel this booking.`)) return
+    setCancelling(true)
+    setMessage(null)
+    try {
+      const response = await fetch(`${authApiBaseUrl}/api/bookings/${encodeURIComponent(reference)}/cancel`, {
+        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expectedStatus: state.booking.status }),
+      })
+      if (response.status === 409) {
+        setStale(true)
+        throw new Error('The booking status has changed. Refresh and review the latest status before trying again.')
+      }
+      if (response.status === 401) throw new Error('Your session has expired. Please sign in again.')
+      if (!response.ok) {
+        const result: { message?: string } = await response.json().catch(() => ({}))
+        throw new Error(result.message || `Could not cancel this ride (HTTP ${response.status}).`)
+      }
+      setState({ type: 'loaded', booking: { ...state.booking, status: 'USER_CANCELLED' } })
+      setMessage({ type: 'success', text: 'Your ride was cancelled successfully.' })
+      onCancelled(reference)
+      setAttempt((value) => value + 1)
+    } catch (error: unknown) {
+      setMessage({ type: 'error', text: error instanceof Error ? error.message : 'Could not cancel this ride. Please try again.' })
+    } finally {
+      setCancelling(false)
+    }
+  }
+
   return <dialog ref={dialog} className="ride-dialog" aria-labelledby="ride-dialog-title" onClose={onClose}>
     <header className="ride-dialog-heading">
       <span className="ride-heading-icon"><RideIcon name="car" /></span>
       <div className="ride-heading-text"><h2 id="ride-dialog-title">Ride details</h2><p>Booking reference <strong>{reference}</strong></p></div>
-      {state.type === 'loaded' && <span className="ride-status">{state.booking.status.replaceAll('_', ' ')}</span>}
-      <button className="ride-close-icon" type="button" onClick={() => dialog.current?.close()} aria-label="Close ride details">×</button>
+      {state.type === 'loaded' && <span className="ride-status">{customerBookingStatus(state.booking.status)}</span>}
+      <button className="ride-close-icon" type="button" disabled={cancelling} onClick={() => dialog.current?.close()} aria-label="Close ride details">×</button>
     </header>
     <div className="ride-dialog-content">
+      {message && <p role={message.type === 'error' ? 'alert' : 'status'}>{message.text} {stale && <button className="ride-retry" type="button" onClick={() => { setStale(false); setMessage(null); setState({ type: 'loading' }); setAttempt((value) => value + 1) }}>Refresh ride details</button>}</p>}
       {state.type === 'loading' && <p role="status">Loading ride details...</p>}
       {state.type === 'error' && <p role="alert">{state.message} <button className="ride-retry" type="button" onClick={() => { setState({ type: 'loading' }); setAttempt((value) => value + 1) }}>Try again</button></p>}
       {state.type === 'loaded' && <dl className="ride-details">
@@ -89,6 +124,9 @@ export default function BookingDetailsDialog({ reference, onClose }: { reference
         {state.booking.preferences && <div className="ride-panel ride-preferences"><dt>Preferences</dt><dd>{state.booking.preferences}</dd></div>}
       </dl>}
     </div>
-    <footer className="ride-dialog-footer"><button type="button" onClick={() => dialog.current?.close()}>Close</button></footer>
+    <footer className="ride-dialog-footer">
+      {state.type === 'loaded' && (state.booking.status === 'PENDING_REVIEW' || state.booking.status === 'CONFIRMED') && <button type="button" disabled={cancelling || stale} onClick={() => void cancelRide()}>{cancelling ? 'Cancelling...' : 'Cancel ride'}</button>}
+      <button type="button" disabled={cancelling} onClick={() => dialog.current?.close()}>Close</button>
+    </footer>
   </dialog>
 }

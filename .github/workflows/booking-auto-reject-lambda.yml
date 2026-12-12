@@ -92,7 +92,7 @@ jobs:
 
   deploy-nonprod:
     name: Deploy tested artifact to nonprod Lambda
-    if: github.ref == 'refs/heads/develop'
+    if: github.ref == 'refs/heads/develop' && vars.LAMBDA_NONPROD_DEPLOY_ENABLED == 'true'
     needs: build-test-package
     runs-on: ubuntu-latest
     environment: nonprod

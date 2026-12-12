@@ -48,6 +48,7 @@ public class BookingAutoRejectTests
         await fixture.InsertAsync("boundary", "PENDING_REVIEW", cutoff);
         await fixture.InsertAsync("future", "CONFIRMED", cutoff.AddSeconds(1));
         await fixture.InsertAsync("active", "ACTIVE", cutoff.AddSeconds(-1));
+        await fixture.InsertAsync("cancelled", "USER_CANCELLED", cutoff.AddSeconds(-1));
         await using var db = fixture.CreateContext();
         var worker = new BookingAutoRejectWorker(db);
         Assert.Equal(1, await worker.ProcessBatchAsync(cutoff, 1, CancellationToken.None));
@@ -62,6 +63,7 @@ public class BookingAutoRejectTests
         Assert.Equal("PENDING_REVIEW", statuses["boundary"]);
         Assert.Equal("CONFIRMED", statuses["future"]);
         Assert.Equal("ACTIVE", statuses["active"]);
+        Assert.Equal("USER_CANCELLED", statuses["cancelled"]);
     }
 
     [PostgresFact]

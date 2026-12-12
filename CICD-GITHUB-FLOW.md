@@ -62,9 +62,9 @@ Build and validation:
 5. Upload the ZIP as a commit-SHA-specific workflow artifact.
 
 Non-production deployment:
-- Only runs from `develop`.
+- Only runs from `develop` when the repository variable `LAMBDA_NONPROD_DEPLOY_ENABLED` is `true`. Environment-level variables are not available when the job condition is evaluated.
 - Uses GitHub Environment `nonprod`.
-- Runs automatically after a successful build/test/package on `develop`.
+- Runs after a successful build/test/package when explicitly enabled.
 - Uses the dedicated AWS OIDC deployment role ARN directly in the workflow; the ARN is not a credential, and the AWS trust policy restricts use to the repository's `nonprod` GitHub Environment.
 - Updates only the existing Lambda function `carlease-booking-auto-reject-nonprod`, publishes an immutable Lambda version and waits for the update to complete.
 - Does not change Lambda environment variables, execution role, VPC, security groups, timeout, EventBridge schedule or DLQ.

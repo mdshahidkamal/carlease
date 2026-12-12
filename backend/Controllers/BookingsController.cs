@@ -50,6 +50,45 @@ public class BookingsController(ApplicationDbContext db) : ControllerBase
         return booking is null ? NotFound(new { message = "Booking not found." }) : Ok(booking);
     }
 
+    [HttpPost("{bookingReference}/cancel")]
+    [Consumes("application/json")]
+    public async Task<IActionResult> Cancel(string bookingReference, CancelBookingRequest request, CancellationToken cancellationToken)
+    {
+        var session = await FindSessionAsync(cancellationToken);
+        if (session is null)
+            return Unauthorized(new { message = "Please sign in to cancel this ride." });
+
+        var booking = await db.Bookings.AsNoTracking()
+            .Where(x => x.CustomerId == session.CustomerId && x.BookingReference == bookingReference)
+            .Select(x => new { x.Id, x.Status })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (booking is null) return NotFound(new { message = "Booking not found." });
+        if (booking.Status != request.ExpectedStatus)
+            return Conflict(new { message = "The booking status has changed. Refresh and review the latest status." });
+        if (booking.Status is not (BookingStatuses.PendingReview or BookingStatuses.Confirmed))
+            return BadRequest(new { message = "This ride can no longer be cancelled." });
+
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var updated = await db.Bookings
+            .Where(x => x.Id == booking.Id && x.CustomerId == session.CustomerId && x.Status == request.ExpectedStatus)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Status, BookingStatuses.UserCancelled), cancellationToken);
+        if (updated != 1)
+            return Conflict(new { message = "The booking status has changed. Refresh and review the latest status." });
+
+        db.BookingStatusHistories.Add(new BookingStatusHistory
+        {
+            BookingId = booking.Id,
+            PreviousStatus = booking.Status,
+            NewStatus = BookingStatuses.UserCancelled,
+            Reason = "CUSTOMER_CANCELLATION",
+            ChangedBy = $"CUSTOMER:{session.CustomerId}",
+            ChangedAtUtc = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return NoContent();
+    }
+
     [HttpPost]
     public async Task<ActionResult<CreateBookingResponse>> Create(CreateBookingRequest request, CancellationToken cancellationToken)
     {

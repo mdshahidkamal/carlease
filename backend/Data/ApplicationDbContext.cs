@@ -17,6 +17,10 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
 
     public DbSet<CustomerSession> CustomerSessions => Set<CustomerSession>();
 
+    public DbSet<AdminLogin> AdminLogins => Set<AdminLogin>();
+
+    public DbSet<AdminSession> AdminSessions => Set<AdminSession>();
+
     public DbSet<SdlcDemoRecord> SdlcDemoRecords => Set<SdlcDemoRecord>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -81,6 +85,19 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             .WithMany()
             .HasForeignKey(x => x.CustomerId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        var admin = modelBuilder.Entity<AdminLogin>();
+        admin.HasKey(x => x.Id);
+        admin.Property(x => x.Username).HasMaxLength(128).IsRequired();
+        admin.Property(x => x.NormalizedUsername).HasMaxLength(128).IsRequired();
+        admin.Property(x => x.PasswordHash).HasMaxLength(512).IsRequired();
+        admin.Property(x => x.SecurityStamp).IsConcurrencyToken();
+        admin.HasIndex(x => x.NormalizedUsername).IsUnique();
+
+        var adminSession = modelBuilder.Entity<AdminSession>();
+        adminSession.HasKey(x => x.Id);
+        adminSession.HasIndex(x => new { x.AdminLoginId, x.ExpiresAtUtc });
+        adminSession.HasOne(x => x.AdminLogin).WithMany().HasForeignKey(x => x.AdminLoginId).OnDelete(DeleteBehavior.Cascade);
 
         var sdlcDemoRecord = modelBuilder.Entity<SdlcDemoRecord>();
         sdlcDemoRecord.HasNoKey();

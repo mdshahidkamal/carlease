@@ -25,7 +25,7 @@ if (emailVerificationEnabled)
 
 // Add services to the container.
 builder.Services.AddControllers();
-builder.Services.AddAuthorization();
+builder.Services.AddAdminAuthentication(builder.Environment);
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 builder.Services.AddSingleton<IAmazonSimpleEmailServiceV2>(_ => new AmazonSimpleEmailServiceV2Client(
@@ -40,12 +40,21 @@ builder.Services.AddRateLimiter(options =>
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
     options.OnRejected = async (context, cancellationToken) =>
         await context.HttpContext.Response.WriteAsJsonAsync(
-            new { message = "Too many authentication requests. Please wait a minute and try again." },
+            new { message = context.HttpContext.Request.Path.StartsWithSegments("/api/admin/session")
+                ? "Too many admin sign-in requests. Please wait ten minutes and try again."
+                : "Too many authentication requests. Please wait a minute and try again." },
             cancellationToken);
     options.AddFixedWindowLimiter("auth", limiter =>
     {
         limiter.PermitLimit = 100;
         limiter.Window = TimeSpan.FromMinutes(1);
+        limiter.QueueLimit = 0;
+        limiter.AutoReplenishment = true;
+    });
+    options.AddFixedWindowLimiter("admin-login", limiter =>
+    {
+        limiter.PermitLimit = 5;
+        limiter.Window = TimeSpan.FromMinutes(10);
         limiter.QueueLimit = 0;
         limiter.AutoReplenishment = true;
     });
@@ -138,11 +147,20 @@ if (app.Environment.IsDevelopment())
 
 app.UseCors(frontendPolicy);
 app.UseRateLimiter();
+app.UseAuthentication();
 app.UseAuthorization();
 app.MapGet("/health", () => Results.Ok(new { status = "healthy" }));
 app.MapGet("/checkconnectionstring", CarLease.Api.Endpoints.DatabaseConnectionEndpoint.Check);
 app.MapControllers();
 // React Router fallback: serve index.html for frontend routes.
 app.MapFallbackToFile("index.html");
+
+if (args.Contains("--create-admin"))
+{
+    if (args.Length != 2 || args[0] != "--create-admin")
+        throw new ArgumentException("Usage: --create-admin <username>");
+    await AdminAccountProvisioner.RunAsync(app.Services, app.Environment, args[1], CancellationToken.None);
+    return;
+}
 
 app.Run();

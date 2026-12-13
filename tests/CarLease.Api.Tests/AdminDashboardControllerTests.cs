@@ -55,10 +55,9 @@ public class AdminDashboardControllerTests
 
     [Theory]
     [InlineData("Production", "127.0.0.1")]
-    [InlineData("Staging", "127.0.0.1")]
     [InlineData("Development", "192.0.2.1")]
     [InlineData("Development", null)]
-    public async Task GetBookingCounts_DeniesNonLocalOrNonDevelopmentRequests(string environment, string? address)
+    public async Task GetBookingCounts_DeniesUnsupportedEnvironments(string environment, string? address)
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
@@ -69,6 +68,18 @@ public class AdminDashboardControllerTests
         Assert.IsType<NotFoundResult>((await controller.GetBookings(CancellationToken.None)).Result);
         Assert.IsType<NotFoundResult>((await controller.GetCompletedBookings(CancellationToken.None)).Result);
         Assert.IsType<NotFoundResult>((await controller.GetOperationalSummary(DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddDays(1), CancellationToken.None)).Result);
+    }
+
+    [Fact]
+    public async Task Dashboard_AllowsStagingReadsAndRequiresAdminScheme()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        var controller = CreateController(db, "Staging", IPAddress.Parse("192.0.2.1"));
+        Assert.IsType<OkObjectResult>((await controller.GetBookingCounts(CancellationToken.None)).Result);
+        var authorize = Assert.Single(typeof(AdminDashboardController).GetCustomAttributes(typeof(Microsoft.AspNetCore.Authorization.AuthorizeAttribute), true));
+        Assert.Equal(AdminAuthController.DashboardPolicy, ((Microsoft.AspNetCore.Authorization.AuthorizeAttribute)authorize).Policy);
     }
 
     [Fact]

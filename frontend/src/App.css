@@ -753,6 +753,12 @@
   .booking-card .field.full {
     grid-column: 1/-1;
   }
+  .booking-card .booking-date-input {
+    display: block;
+    max-width: 100%;
+    -webkit-appearance: none;
+    appearance: none;
+  }
   .vehicle-grid {
     gap: 7px;
   }

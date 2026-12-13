@@ -82,12 +82,11 @@ function BookingForm({ useGoogle, mapsError }: { useGoogle: boolean; mapsError: 
     const [pickupHour, setPickupHour] = useState(initialTime.hour)
     const [pickupMinute, setPickupMinute] = useState(initialTime.minute)
     const [pickupPeriod, setPickupPeriod] = useState<'AM' | 'PM'>(initialTime.period)
-    const [status, setStatus] = useState<{ type: 'idle' | 'success' | 'error'; text: string }>({ type: 'idle', text: '' })
+    const [status, setStatus] = useState<{ type: 'idle' | 'error'; text: string }>({ type: 'idle', text: '' })
     const [pickupPlace, setPickupPlace] = useState<PlaceValue>(emptyPlace)
     const [viaPlace, setViaPlace] = useState<PlaceValue | null>(null)
     const [dropoffPlace, setDropoffPlace] = useState<PlaceValue>(emptyPlace)
     const [distance, setDistance] = useState<{ key: string; miles: number } | null>(null)
-    const [locationReset, setLocationReset] = useState(0)
     const passengerCount = passengers === '' ? null : Number(passengers)
     const baggageCount = baggage === '' ? null : Number(baggage)
     const validCounts = passengerCount !== null && Number.isInteger(passengerCount) && passengerCount >= 1 && passengerCount <= 12 && baggageCount !== null && Number.isInteger(baggageCount) && baggageCount >= 0 && baggageCount <= 30
@@ -195,31 +194,16 @@ function BookingForm({ useGoogle, mapsError }: { useGoogle: boolean; mapsError: 
                 }),
                 credentials: 'include',
             })
-            const result = await response.json().catch(() => ({})) as { message?: string; detail?: string; title?: string; errors?: Record<string, string[] | string>; bookingReference?: string; status?: string }
-            const validationErrors = Object.values(result.errors ?? {}).flatMap((messages) => Array.isArray(messages) ? messages : [messages])
-            const apiError = result.message || result.detail || validationErrors.join(' ') || result.title
-            if (!response.ok) throw new Error(apiError ?? `We could not submit your booking (HTTP ${response.status}).`)
-            if (!result.bookingReference || !result.status) throw new Error('Booking was submitted, but confirmation details are unavailable.')
-            setStatus({ type: 'success', text: `Booking reference: ${result.bookingReference} | Status: ${result.status}` })
-            formElement.reset()
-            setVehicleId('')
-            setPassengers('')
-            setBaggage('')
-            setPreferences('')
-            setSelectionCleared(false)
-            const resetTime = new Date()
-            const resetEarliest = earliestPickup(resetTime)
-            const time = currentTime(resetEarliest)
-            setClock(resetTime)
-            setPickupDate(localDate(resetEarliest))
-            setPickupHour(time.hour)
-            setPickupMinute(time.minute)
-            setPickupPeriod(time.period)
-            setPickupPlace(emptyPlace)
-            setViaPlace(null)
-            setDropoffPlace(emptyPlace)
-            setDistance(null)
-            setLocationReset((current) => current + 1)
+            const result = await response.json().catch(() => null) as { message?: string; detail?: string; title?: string; errors?: Record<string, string[] | string>; bookingReference?: string; status?: string } | null
+            if (!response.ok) {
+                const validationErrors = Object.values(result?.errors ?? {}).flatMap((messages) => Array.isArray(messages) ? messages : [messages])
+                const apiError = result?.message || result?.detail || validationErrors.join(' ') || result?.title
+                throw new Error(apiError ?? `We could not submit your booking (HTTP ${response.status}).`)
+            }
+            const bookingConfirmation = typeof result?.bookingReference === 'string' && result.bookingReference && typeof result.status === 'string' && result.status
+                ? `Booking reference: ${result.bookingReference} | Status: ${result.status}`
+                : 'Booking was submitted, but confirmation details are unavailable.'
+            navigate('/', { replace: true, state: { bookingConfirmation, bookingCustomerId: customer?.id } })
         } catch (error) {
             setStatus({ type: 'error', text: error instanceof Error ? error.message : 'Booking submission failed.' })
         }
@@ -243,11 +227,11 @@ function BookingForm({ useGoogle, mapsError }: { useGoogle: boolean; mapsError: 
                 <section><h2><span>1</span>Journey details</h2>
                     <div className="grid"><div className="journey-locations">
                         <div className="pickup-location-row">
-                            <LocationInput key={`pickup-${locationReset}`} id="pickup-location" name="pickup" label="From / Pickup location *" placeholder="Search pickup address or place" value={pickupPlace} onChange={(value) => { if (value.resolving || routeKey(value, dropoffPlace, viaPlace) !== routeKey(pickupPlace, dropoffPlace, viaPlace)) setDistance(null); setPickupPlace(value) }} />
+                            <LocationInput id="pickup-location" name="pickup" label="From / Pickup location *" placeholder="Search pickup address or place" value={pickupPlace} onChange={(value) => { if (value.resolving || routeKey(value, dropoffPlace, viaPlace) !== routeKey(pickupPlace, dropoffPlace, viaPlace)) setDistance(null); setPickupPlace(value) }} />
                             <button type="button" className="stop-button" onClick={() => { setDistance(null); setViaPlace(viaPlace ? null : emptyPlace) }} aria-label={viaPlace ? 'Remove stop' : 'Add stop'} title={viaPlace ? 'Remove stop' : 'Add stop'}>{viaPlace ? '−' : '+'}</button>
                         </div>
-                        {viaPlace && <LocationInput key={`via-${locationReset}`} id="via-location" name="via" label="Via / Stop location *" placeholder="Search stop address or place" value={viaPlace} onChange={(value) => { if (value.resolving || routeKey(pickupPlace, dropoffPlace, value) !== routeKey(pickupPlace, dropoffPlace, viaPlace)) setDistance(null); setViaPlace(value) }} />}
-                        <LocationInput key={`dropoff-${locationReset}`} id="dropoff-location" name="dropoff" label="To / Drop-off location *" placeholder="Search destination address or place" value={dropoffPlace} onChange={(value) => { if (value.resolving || routeKey(pickupPlace, value, viaPlace) !== routeKey(pickupPlace, dropoffPlace, viaPlace)) setDistance(null); setDropoffPlace(value) }} />
+                        {viaPlace && <LocationInput id="via-location" name="via" label="Via / Stop location *" placeholder="Search stop address or place" value={viaPlace} onChange={(value) => { if (value.resolving || routeKey(pickupPlace, dropoffPlace, value) !== routeKey(pickupPlace, dropoffPlace, viaPlace)) setDistance(null); setViaPlace(value) }} />}
+                        <LocationInput id="dropoff-location" name="dropoff" label="To / Drop-off location *" placeholder="Search destination address or place" value={dropoffPlace} onChange={(value) => { if (value.resolving || routeKey(pickupPlace, value, viaPlace) !== routeKey(pickupPlace, dropoffPlace, viaPlace)) setDistance(null); setDropoffPlace(value) }} />
                         </div>
                         <RouteDistance pickup={pickupPlace} dropoff={dropoffPlace} via={viaPlace} useGoogle={useGoogle} onDistance={setDistance} />
                         <div className="field full"><label htmlFor="pickup-date">Pickup date *</label><input className="booking-date-input" id="pickup-date" name="pickupDate" type="date" min={localDate(earliestTime)} value={pickupDate} onFocus={() => setClock(new Date())} onChange={(event) => setPickupDate(event.target.value)} required /></div>

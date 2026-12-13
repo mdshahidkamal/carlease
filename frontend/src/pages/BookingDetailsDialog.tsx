@@ -81,10 +81,8 @@ export default function BookingDetailsDialog({ reference, onClose, onCancelled }
         const result: { message?: string } = await response.json().catch(() => ({}))
         throw new Error(result.message || `Could not cancel this ride (HTTP ${response.status}).`)
       }
-      setState({ type: 'loaded', booking: { ...state.booking, status: 'USER_CANCELLED' } })
-      setMessage({ type: 'success', text: 'Your ride was cancelled successfully.' })
       onCancelled(reference)
-      setAttempt((value) => value + 1)
+      dialog.current?.close()
     } catch (error: unknown) {
       setMessage({ type: 'error', text: error instanceof Error ? error.message : 'Could not cancel this ride. Please try again.' })
     } finally {

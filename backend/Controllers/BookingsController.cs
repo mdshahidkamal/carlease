@@ -24,9 +24,11 @@ public class BookingsController(ApplicationDbContext db) : ControllerBase
             return Unauthorized(new { message = "Please sign in to view your bookings." });
 
         var bookings = await db.Bookings.AsNoTracking()
-            .Where(x => x.CustomerId == session.CustomerId && x.Status != "COMPLETED")
-            .OrderBy(x => x.Status == "PENDING_REVIEW" ? 0 : 1)
-            .ThenBy(x => x.PickupDateTime).ThenBy(x => x.BookingReference)
+            .Where(x => x.CustomerId == session.CustomerId && x.Status != "COMPLETED" && x.Status != BookingStatuses.UserCancelled)
+            .OrderByDescending(x => db.BookingStatusHistories
+                .Where(history => history.BookingId == x.Id)
+                .Max(history => (DateTime?)history.ChangedAtUtc) ?? x.CreatedAtUtc)
+            .ThenByDescending(x => x.CreatedAtUtc).ThenBy(x => x.BookingReference)
             .Take(5)
             .Select(x => new CustomerBookingSummary(x.BookingReference, x.PickupDateTime, x.Status))
             .ToListAsync(cancellationToken);

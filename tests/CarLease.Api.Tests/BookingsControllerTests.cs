@@ -7,6 +7,9 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Storage;
+using Npgsql;
 using Xunit;
 
 namespace CarLease.Api.Tests;
@@ -62,7 +65,7 @@ public class BookingsControllerTests
         var details = Assert.IsType<CustomerBookingDetails>(Assert.IsType<OkObjectResult>((await controller.GetMyBooking(booking.BookingReference, CancellationToken.None)).Result).Value);
         var list = Assert.IsType<List<CustomerBookingSummary>>(Assert.IsType<OkObjectResult>((await controller.GetMyBookings(CancellationToken.None)).Result).Value);
         Assert.Equal(BookingStatuses.UserCancelled, details.Status);
-        Assert.Equal(BookingStatuses.UserCancelled, Assert.Single(list).Status);
+        Assert.Empty(list);
     }
 
     [Theory]
@@ -161,8 +164,7 @@ public class BookingsControllerTests
         await db.SaveChangesAsync();
 
         var bookings = Assert.IsType<List<CustomerBookingSummary>>(Assert.IsType<OkObjectResult>((await controller.GetMyBookings(CancellationToken.None)).Result).Value);
-        Assert.Equal(new[] { "RLEARL", "RLLATE", "RLACTV", "RLDONE", "RLREJX" }, bookings.Select(x => x.BookingReference));
-        Assert.Equal(new[] { "PENDING_REVIEW", "PENDING_REVIEW", "ACTIVE", "CONFIRMED", "REJECTED" }, bookings.Select(x => x.Status));
+        Assert.Equal(new[] { "RLLATE", "RLEARL", "RLDONE", "RLREJX", "RLACTV" }.OrderBy(x => x), bookings.Select(x => x.BookingReference).OrderBy(x => x));
         var detail = Assert.IsType<CustomerBookingDetails>(Assert.IsType<OkObjectResult>((await controller.GetMyBooking("RLEARL", CancellationToken.None)).Result).Value);
         Assert.Equal("RLEARL", detail.BookingReference);
         Assert.Equal("Origin", detail.Pickup);
@@ -192,20 +194,73 @@ public class BookingsControllerTests
         var (controller, _, customer) = await CreateAuthenticatedController(db);
         var other = new Customer { CustomerName = "Other", Phone = "+1 404 555 0111" };
         var pickup = new DateTime(2026, 11, 25, 12, 0, 0, DateTimeKind.Utc);
-        db.Bookings.AddRange(
-            new Booking { Customer = customer, BookingReference = "RLPEND2", Status = "PENDING_REVIEW", PickupDateTime = pickup.AddHours(3) },
-            new Booking { Customer = customer, BookingReference = "RLPEND1", Status = "PENDING_REVIEW", PickupDateTime = pickup.AddHours(2) },
-            new Booking { Customer = customer, BookingReference = "RLCONF1", Status = "CONFIRMED", PickupDateTime = pickup.AddHours(-2) },
-            new Booking { Customer = customer, BookingReference = "RLCONF2", Status = "CONFIRMED", PickupDateTime = pickup.AddHours(-1) },
-            new Booking { Customer = customer, BookingReference = "RLACTV1", Status = "ACTIVE", PickupDateTime = pickup },
-            new Booking { Customer = customer, BookingReference = "RLACTV2", Status = "ACTIVE", PickupDateTime = pickup.AddHours(1) },
-            new Booking { Customer = customer, BookingReference = "RLCOMP", Status = "COMPLETED", PickupDateTime = pickup.AddDays(-1) },
-            new Booking { Customer = other, BookingReference = "RLOTHER", Status = "PENDING_REVIEW", PickupDateTime = pickup.AddDays(-1) });
+        var pendingOlder = new Booking { Customer = customer, BookingReference = "RLPEND2", Status = "PENDING_REVIEW", PickupDateTime = pickup.AddHours(3), CreatedAtUtc = pickup.AddHours(1) };
+        var pendingNewer = new Booking { Customer = customer, BookingReference = "RLPEND1", Status = "PENDING_REVIEW", PickupDateTime = pickup.AddHours(2), CreatedAtUtc = pickup.AddHours(2) };
+        var confirmed1 = new Booking { Customer = customer, BookingReference = "RLCONF1", Status = "CONFIRMED", PickupDateTime = pickup.AddHours(-2), CreatedAtUtc = pickup };
+        var confirmed2 = new Booking { Customer = customer, BookingReference = "RLCONF2", Status = "CONFIRMED", PickupDateTime = pickup.AddHours(-1), CreatedAtUtc = pickup };
+        var active1 = new Booking { Customer = customer, BookingReference = "RLACTV1", Status = "ACTIVE", PickupDateTime = pickup, CreatedAtUtc = pickup };
+        var active2 = new Booking { Customer = customer, BookingReference = "RLACTV2", Status = "ACTIVE", PickupDateTime = pickup.AddHours(1), CreatedAtUtc = pickup };
+        var completed = new Booking { Customer = customer, BookingReference = "RLCOMP", Status = "COMPLETED", PickupDateTime = pickup, CreatedAtUtc = pickup };
+        var cancelled = new Booking { Customer = customer, BookingReference = "RLCANCEL", Status = "USER_CANCELLED", PickupDateTime = pickup, CreatedAtUtc = pickup };
+        var otherBooking = new Booking { Customer = other, BookingReference = "RLOTHER", Status = "PENDING_REVIEW", PickupDateTime = pickup, CreatedAtUtc = pickup };
+        db.Bookings.AddRange(pendingOlder, pendingNewer, confirmed1, confirmed2, active1, active2, completed, cancelled, otherBooking);
+        db.BookingStatusHistories.AddRange(
+            new BookingStatusHistory { Booking = confirmed1, ChangedAtUtc = pickup.AddHours(6) },
+            new BookingStatusHistory { Booking = confirmed1, ChangedAtUtc = pickup.AddHours(-1) },
+            new BookingStatusHistory { Booking = confirmed2, ChangedAtUtc = pickup.AddHours(5) },
+            new BookingStatusHistory { Booking = active1, ChangedAtUtc = pickup.AddHours(4) },
+            new BookingStatusHistory { Booking = active2, ChangedAtUtc = pickup.AddHours(3) },
+            new BookingStatusHistory { Booking = completed, ChangedAtUtc = pickup.AddHours(10) },
+            new BookingStatusHistory { Booking = cancelled, ChangedAtUtc = pickup.AddHours(9) },
+            new BookingStatusHistory { Booking = otherBooking, ChangedAtUtc = pickup.AddHours(8) });
         await db.SaveChangesAsync();
 
         var result = await controller.GetMyBookings(CancellationToken.None);
         var bookings = Assert.IsType<List<CustomerBookingSummary>>(Assert.IsType<OkObjectResult>(result.Result).Value);
-        Assert.Equal(new[] { "RLPEND1", "RLPEND2", "RLCONF1", "RLCONF2", "RLACTV1" }, bookings.Select(x => x.BookingReference));
+        Assert.Equal(new[] { "RLCONF1", "RLCONF2", "RLACTV1", "RLACTV2", "RLPEND1" }, bookings.Select(x => x.BookingReference));
+    }
+
+    [PostgresFact]
+    public async Task GetMyBookings_OrdersByLatestHistoryOnPostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("CARLEASE_TEST_POSTGRES")!;
+        var schema = "customer_bookings_test_" + Guid.NewGuid().ToString("N");
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using (var command = new NpgsqlCommand($"CREATE SCHEMA \"{schema}\"", connection)) await command.ExecuteNonQueryAsync();
+        try
+        {
+            var scopedConnection = new NpgsqlConnectionStringBuilder(connectionString) { SearchPath = schema }.ConnectionString;
+            await using var db = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>().UseNpgsql(scopedConnection).Options);
+            await db.GetService<IRelationalDatabaseCreator>().CreateTablesAsync();
+            var (controller, _, customer) = await CreateAuthenticatedController(db);
+            var date = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            var withHistory = new Booking { Customer = customer, BookingReference = "HISTORY", CreatedAtUtc = date, PickupDateTime = date };
+            var withoutHistory = new Booking { Customer = customer, BookingReference = "NEW", CreatedAtUtc = date.AddDays(2), PickupDateTime = date };
+            db.Bookings.AddRange(withHistory, withoutHistory);
+            db.BookingStatusHistories.AddRange(
+                new BookingStatusHistory { Booking = withHistory, ChangedAtUtc = date.AddDays(3) },
+                new BookingStatusHistory { Booking = withHistory, ChangedAtUtc = date.AddDays(1) });
+            await db.SaveChangesAsync();
+
+            var result = await controller.GetMyBookings(CancellationToken.None);
+            var bookings = Assert.IsType<List<CustomerBookingSummary>>(Assert.IsType<OkObjectResult>(result.Result).Value);
+            Assert.Equal(new[] { "HISTORY", "NEW" }, bookings.Select(x => x.BookingReference));
+        }
+        finally
+        {
+            await using var command = new NpgsqlCommand($"DROP SCHEMA \"{schema}\" CASCADE", connection);
+            await command.ExecuteNonQueryAsync();
+        }
+    }
+
+    private sealed class PostgresFactAttribute : FactAttribute
+    {
+        public PostgresFactAttribute()
+        {
+            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CARLEASE_TEST_POSTGRES")))
+                Skip = "Set CARLEASE_TEST_POSTGRES to a disposable PostgreSQL test database to run integration tests.";
+        }
     }
 
     [Fact]

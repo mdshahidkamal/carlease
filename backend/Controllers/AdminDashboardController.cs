@@ -1,5 +1,8 @@
 using System.Net;
+using System.Security.Claims;
 using CarLease.Api.Data;
+using CarLease.Api.Models;
+using CarLease.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -9,7 +12,7 @@ namespace CarLease.Api.Controllers;
 [ApiController]
 [Route("api/admin/dashboard")]
 [Authorize(Policy = AdminAuthController.DashboardPolicy)]
-public class AdminDashboardController(ApplicationDbContext db, IWebHostEnvironment environment) : ControllerBase
+public class AdminDashboardController(ApplicationDbContext db, AdminAccountService accounts, IWebHostEnvironment environment, IConfiguration configuration) : ControllerBase
 {
     [HttpGet("booking-counts")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
@@ -83,11 +86,12 @@ public class AdminDashboardController(ApplicationDbContext db, IWebHostEnvironme
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<IActionResult> UpdateStatus(string bookingReference, UpdateAdminBookingStatus request, CancellationToken cancellationToken)
     {
-        if (!AdminAccess.IsLocalDevelopment(environment, HttpContext)) return NotFound();
-        if (!IsLoopbackHost(Request.Host.Host) || !Uri.TryCreate(Request.Headers.Origin.ToString(), UriKind.Absolute, out var origin) ||
-            (origin.Scheme != Uri.UriSchemeHttp && origin.Scheme != Uri.UriSchemeHttps) || !IsLoopbackHost(origin.Host) ||
-            Request.Headers["X-Admin-Request"] != "booking-status")
-            return BadRequest(new { message = "A local admin request is required." });
+        if (!AdminAccess.IsAvailable(environment, HttpContext)) return NotFound();
+        if (Request.Headers["X-Admin-Request"] != "booking-status" || !IsTrustedOrigin())
+            return BadRequest(new { message = "A trusted admin request is required." });
+        if (!Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var sessionId)) return Unauthorized();
+        var session = await accounts.FindSessionAsync(sessionId, cancellationToken);
+        if (session is null || session.AdminLogin.MustChangePassword) return Unauthorized();
 
         var allowed = (request.ExpectedStatus, request.Status) switch
         {
@@ -98,13 +102,42 @@ public class AdminDashboardController(ApplicationDbContext db, IWebHostEnvironme
         };
         if (!allowed) return BadRequest(new { message = "This booking status transition is not allowed." });
 
+        var bookingId = await db.Bookings.AsNoTracking().Where(booking => booking.BookingReference == bookingReference)
+            .Select(booking => (Guid?)booking.Id).SingleOrDefaultAsync(cancellationToken);
+        if (bookingId is null) return NotFound(new { message = "Booking not found." });
+
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var updated = await db.Bookings
-            .Where(booking => booking.BookingReference == bookingReference && booking.Status == request.ExpectedStatus)
+            .Where(booking => booking.Id == bookingId && booking.Status == request.ExpectedStatus)
             .ExecuteUpdateAsync(setters => setters.SetProperty(booking => booking.Status, request.Status), cancellationToken);
-        if (updated == 1) return NoContent();
-        if (!await db.Bookings.AsNoTracking().AnyAsync(booking => booking.BookingReference == bookingReference, cancellationToken))
-            return NotFound(new { message = "Booking not found." });
-        return Conflict(new { message = "The booking status has changed. Refresh and try again." });
+        if (updated != 1) return Conflict(new { message = "The booking status has changed. Refresh and try again." });
+        db.BookingStatusHistories.Add(new BookingStatusHistory
+        {
+            BookingId = bookingId.Value,
+            PreviousStatus = request.ExpectedStatus,
+            NewStatus = request.Status,
+            Reason = "ADMIN_STATUS_CHANGE",
+            ChangedBy = $"ADMIN:{session.AdminLoginId}",
+            ChangedAtUtc = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return NoContent();
+    }
+
+    private bool IsTrustedOrigin()
+    {
+        var value = Request.Headers.Origin.ToString();
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var origin) ||
+            (origin.Scheme != Uri.UriSchemeHttp && origin.Scheme != Uri.UriSchemeHttps) ||
+            !string.IsNullOrEmpty(origin.UserInfo) || origin.AbsolutePath != "/" ||
+            !string.IsNullOrEmpty(origin.Query) || !string.IsNullOrEmpty(origin.Fragment)) return false;
+        if (environment.IsDevelopment()) return IsLoopbackHost(Request.Host.Host) && IsLoopbackHost(origin.Host);
+        return environment.IsStaging() &&
+            Uri.TryCreate(configuration["Admin:AllowedOrigin"], UriKind.Absolute, out var frontend) &&
+            frontend.Scheme == Uri.UriSchemeHttps && string.IsNullOrEmpty(frontend.UserInfo) &&
+            frontend.AbsolutePath == "/" && string.IsNullOrEmpty(frontend.Query) && string.IsNullOrEmpty(frontend.Fragment) &&
+            string.Equals(origin.GetLeftPart(UriPartial.Authority), frontend.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool IsLoopbackHost(string host) =>

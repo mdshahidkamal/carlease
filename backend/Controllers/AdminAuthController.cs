@@ -24,7 +24,7 @@ public class AdminAuthController(AdminAccountService accounts, IWebHostEnvironme
     {
         if (!AdminAccess.IsAvailable(environment, HttpContext)) return NotFound();
         if (!AdminAccess.IsAuthenticated(User)) return Unauthorized();
-        return Ok(new { canChangeStatus = AdminAccess.IsLocalDevelopment(environment, HttpContext), mustChangePassword = !User.HasClaim(ReadyClaim, "true") });
+        return Ok(new { canChangeStatus = User.HasClaim(ReadyClaim, "true"), mustChangePassword = !User.HasClaim(ReadyClaim, "true") });
     }
 
     [HttpPost]
@@ -39,7 +39,7 @@ public class AdminAuthController(AdminAccountService accounts, IWebHostEnvironme
         var claims = new List<Claim> { new(ClaimTypes.Name, admin.Username), new(ClaimTypes.NameIdentifier, session.Id.ToString()) };
         if (!admin.MustChangePassword) claims.Add(new Claim(ReadyClaim, "true"));
         await HttpContext.SignInAsync(Scheme, new ClaimsPrincipal(new ClaimsIdentity(claims, Scheme)), new AuthenticationProperties { IsPersistent = false });
-        return Ok(new { canChangeStatus = AdminAccess.IsLocalDevelopment(environment, HttpContext), mustChangePassword = admin.MustChangePassword });
+        return Ok(new { canChangeStatus = !admin.MustChangePassword, mustChangePassword = admin.MustChangePassword });
     }
 
     [HttpPost("password")]

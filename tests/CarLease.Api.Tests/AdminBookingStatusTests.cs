@@ -1,12 +1,16 @@
 using System.Net;
+using System.Security.Claims;
 using CarLease.Api.Controllers;
 using CarLease.Api.Data;
 using CarLease.Api.Models;
+using CarLease.Api.Services;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.FileProviders;
 using Xunit;
 
@@ -27,10 +31,18 @@ public class AdminBookingStatusTests
         await using var db = CreateDatabase(connection);
         db.Bookings.Add(new Booking { BookingReference = "RLTEST", Status = initial, Customer = new Customer { CustomerName = "Example", Phone = "555" } });
         await db.SaveChangesAsync();
-        var result = await Controller(db).UpdateStatus("RLTEST", new(initial, next), CancellationToken.None);
+        var result = await Controller(db, "Staging").UpdateStatus("RLTEST", new(initial, next), CancellationToken.None);
         Assert.IsType<NoContentResult>(result);
         db.ChangeTracker.Clear();
-        Assert.Equal(next, (await db.Bookings.SingleAsync()).Status);
+        var booking = await db.Bookings.SingleAsync();
+        Assert.Equal(next, booking.Status);
+        var history = await db.BookingStatusHistories.SingleAsync();
+        Assert.Equal(booking.Id, history.BookingId);
+        Assert.Equal(initial, history.PreviousStatus);
+        Assert.Equal(next, history.NewStatus);
+        Assert.Equal("ADMIN_STATUS_CHANGE", history.Reason);
+        Assert.Equal($"ADMIN:{(await db.AdminLogins.SingleAsync()).Id}", history.ChangedBy);
+        Assert.True(history.ChangedAtUtc <= DateTime.UtcNow && history.ChangedAtUtc > DateTime.UtcNow.AddMinutes(-1));
     }
 
     [Fact]
@@ -88,14 +100,15 @@ public class AdminBookingStatusTests
         Assert.IsType<NotFoundObjectResult>(await controller.UpdateStatus("MISSING", new("PENDING_REVIEW", "CONFIRMED"), CancellationToken.None));
         db.ChangeTracker.Clear();
         Assert.Equal("REJECTED", (await db.Bookings.SingleAsync()).Status);
+        Assert.Empty(await db.BookingStatusHistories.ToListAsync());
     }
 
     [Theory]
-    [InlineData("Staging", "127.0.0.1", true)]
     [InlineData("Production", "127.0.0.1", true)]
     [InlineData("Development", "192.0.2.1", true)]
     [InlineData("Development", null, true)]
     [InlineData("Development", "127.0.0.1", false)]
+    [InlineData("Staging", "127.0.0.1", false)]
     public async Task UpdateStatus_RejectsDisallowedRequests(string environment, string? address, bool header)
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
@@ -125,6 +138,38 @@ public class AdminBookingStatusTests
         Assert.IsType<BadRequestObjectResult>(await controller.UpdateStatus("RLTEST", new("PENDING_REVIEW", "CONFIRMED"), CancellationToken.None));
     }
 
+    [Theory]
+    [InlineData("https://evil.example")]
+    [InlineData("http://admin.example.test")]
+    [InlineData("https://admin.example.test.evil.example")]
+    [InlineData("https://admin.example.test:444")]
+    [InlineData("null")]
+    public async Task UpdateStatus_RejectsUntrustedStagingOrigin(string origin)
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        var controller = Controller(db, "Staging");
+        controller.Request.Headers.Origin = origin;
+        Assert.IsType<BadRequestObjectResult>(await controller.UpdateStatus("RLTEST", new("PENDING_REVIEW", "CONFIRMED"), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task UpdateStatus_AuditFailureRollsBackStatus()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        db.Bookings.Add(new Booking { BookingReference = "RLTEST", Status = "PENDING_REVIEW", Customer = new Customer { CustomerName = "Example", Phone = "555" } });
+        await db.SaveChangesAsync();
+        var controller = Controller(db, "Staging");
+        await db.Database.ExecuteSqlRawAsync("CREATE TRIGGER reject_history BEFORE INSERT ON \"BookingStatusHistory\" BEGIN SELECT RAISE(FAIL, 'audit failed'); END;");
+        await Assert.ThrowsAsync<DbUpdateException>(() => controller.UpdateStatus("RLTEST", new("PENDING_REVIEW", "CONFIRMED"), CancellationToken.None));
+        db.ChangeTracker.Clear();
+        Assert.Equal("PENDING_REVIEW", (await db.Bookings.SingleAsync()).Status);
+        Assert.Empty(await db.BookingStatusHistories.ToListAsync());
+    }
+
     private static ApplicationDbContext CreateDatabase(SqliteConnection connection)
     {
         var db = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(connection).Options);
@@ -134,12 +179,19 @@ public class AdminBookingStatusTests
 
     private static AdminDashboardController Controller(ApplicationDbContext db, string environment = "Development", string? address = "127.0.0.1", bool header = true)
     {
+        var admin = new AdminLogin { Username = "test-admin", NormalizedUsername = "TEST-ADMIN", MustChangePassword = false };
+        var session = new AdminSession { AdminLogin = admin, SecurityStamp = admin.SecurityStamp, ExpiresAtUtc = DateTime.UtcNow.AddHours(1) };
+        db.AdminSessions.Add(session);
+        db.SaveChanges();
         var http = new DefaultHttpContext();
+        http.User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.NameIdentifier, session.Id.ToString()) }, AdminAuthController.Scheme));
         http.Connection.RemoteIpAddress = address is null ? null : IPAddress.Parse(address);
         http.Request.Host = new HostString("localhost", 5292);
-        http.Request.Headers.Origin = "http://localhost:5173";
+        http.Request.Headers.Origin = environment == "Staging" ? "https://admin.example.test" : "http://localhost:5173";
         if (header) http.Request.Headers["X-Admin-Request"] = "booking-status";
-        return new AdminDashboardController(db, new TestEnvironment { EnvironmentName = environment }) { ControllerContext = new ControllerContext { HttpContext = http } };
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Admin:AllowedOrigin"] = "https://admin.example.test" }).Build();
+        var accounts = new AdminAccountService(db, new PasswordHasher<AdminLogin>());
+        return new AdminDashboardController(db, accounts, new TestEnvironment { EnvironmentName = environment }, configuration) { ControllerContext = new ControllerContext { HttpContext = http } };
     }
 
     private sealed class TestEnvironment : IWebHostEnvironment

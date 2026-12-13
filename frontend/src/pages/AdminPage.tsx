@@ -203,7 +203,7 @@ export default function AdminPage({ canChangeStatus }: { canChangeStatus: boolea
       <header className="admin-header"><button className="admin-menu-button" type="button" aria-label="Toggle navigation" aria-expanded={sidebarOpen} aria-controls="admin-navigation" onClick={() => setSidebarOpen(!sidebarOpen)}><Icon name="menu" /></button><h1>Admin Dashboard</h1><div className="admin-profile"><span className="admin-avatar">A</span><span><strong>Admin</strong><small>Administrator</small></span></div></header>
       <header className="admin-mobile-header"><div><strong>♛ ROYAL LIMO</strong><small>ADMIN CONSOLE</small><h1>Dashboard</h1><time>{new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).format(today)}</time></div><button type="button" aria-label="Open menu" aria-expanded={mobileMenu === 'more'} aria-controls="admin-mobile-more" onClick={() => setMobileMenu(mobileMenu === 'more' ? null : 'more')}><Icon name="menu" /></button></header>
       <main className="admin-content">
-        {!canChangeStatus && <p className="admin-helper">This dashboard is read-only in non-production.</p>}
+        {!canChangeStatus && <p className="admin-helper">Booking status changes are unavailable for this session.</p>}
         {actionError && <p className="admin-count-error" role="alert">{actionError}</p>}
         {actionMessage && <p className="admin-action-message" role="status">{actionMessage}</p>}
         {countError && <p className="admin-count-error" role="alert">{countError} <button type="button" onClick={() => { setCountError(''); setCountAttempt((attempt) => attempt + 1) }}>Retry</button></p>}

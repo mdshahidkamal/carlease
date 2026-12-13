@@ -2,11 +2,14 @@ using System.Net;
 using CarLease.Api.Controllers;
 using CarLease.Api.Data;
 using CarLease.Api.Models;
+using CarLease.Api.Services;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.FileProviders;
 using Xunit;
 
@@ -182,7 +185,8 @@ public class AdminDashboardControllerTests
 
     private static AdminDashboardController CreateController(ApplicationDbContext db, string environment, IPAddress? address)
     {
-        var controller = new AdminDashboardController(db, new TestEnvironment { EnvironmentName = environment });
+        var accounts = new AdminAccountService(db, new PasswordHasher<AdminLogin>());
+        var controller = new AdminDashboardController(db, accounts, new TestEnvironment { EnvironmentName = environment }, new ConfigurationBuilder().Build());
         var http = new DefaultHttpContext();
         http.Connection.RemoteIpAddress = address;
         controller.ControllerContext = new ControllerContext { HttpContext = http };

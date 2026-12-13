@@ -34,6 +34,10 @@
         {
           "name": "FrontendUrl",
           "value": "REPLACED_BY_GITHUB_ACTIONS"
+        },
+        {
+          "name": "Admin__AllowedOrigin",
+          "value": "https://nonprod.royallimoservice.us"
         }
       ],
       "logConfiguration": {

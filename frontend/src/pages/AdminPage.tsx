@@ -15,13 +15,14 @@ const paths: Record<Exclude<IconName, 'check'>, string> = {
 }
 function Icon({ name }: { name: IconName }) { return <svg className="admin-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={name === 'check' ? 'M4 12l5 5L20 6' : paths[name]} /></svg> }
 
-function actionsForStatus(status: string): BookingAction[] {
+function bookingActionsForStatus(status: string): BookingAction[] {
   if (status === 'PENDING_REVIEW') return [{ status: 'CONFIRMED', label: 'Confirm', icon: 'check', color: 'confirm' }, { status: 'REJECTED', label: 'Decline', icon: 'close', color: 'decline' }]
   if (status === 'CONFIRMED') return [{ status: 'ACTIVE', label: 'Activate', icon: 'play', color: 'activate' }, { status: 'REJECTED', label: 'Decline', icon: 'close', color: 'decline' }]
   if (status === 'ACTIVE') return [{ status: 'COMPLETED', label: 'Complete', icon: 'check', color: 'complete' }]
   return []
 }
 const statusLabel = (status: string) => status.replaceAll('_', ' ')
+const adminError = (response: Response, description: string) => new Error(response.status === 401 ? 'Your admin session has expired. Reload the page to sign in again.' : `${description} (HTTP ${response.status}).`)
 const formatDate = (date: string) => new Date(date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
 const formatTime = (date: string) => new Date(date).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
 const localDate = (date: string) => { const d = new Date(date); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
@@ -39,7 +40,7 @@ const statusLinks: { label: string; status: Status | 'ALL' }[] = [
   { label: 'All Bookings', status: 'ALL' }, { label: 'Pending Review', status: 'PENDING_REVIEW' }, { label: 'Confirmed', status: 'CONFIRMED' }, { label: 'Active', status: 'ACTIVE' }, { label: 'Rejected', status: 'REJECTED' },
 ]
 
-export default function AdminPage() {
+export default function AdminPage({ canChangeStatus }: { canChangeStatus: boolean }) {
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [status, setStatus] = useState<Status | 'ALL'>('ALL')
   const [mobileStatus, setMobileStatus] = useState<Status | 'ALL'>('ALL')
@@ -68,12 +69,13 @@ export default function AdminPage() {
   const [updating, setUpdating] = useState(false)
   const actionInFlight = useRef(false)
   const dialog = useRef<HTMLDialogElement>(null)
+  const actionsForStatus = (bookingStatus: string) => canChangeStatus ? bookingActionsForStatus(bookingStatus) : []
 
   useEffect(() => {
     const controller = new AbortController()
-    void fetch(`${authApiBaseUrl}/api/admin/dashboard/booking-counts`, { cache: 'no-store', signal: controller.signal })
+    void fetch(`${authApiBaseUrl}/api/admin/dashboard/booking-counts`, { credentials: 'include', cache: 'no-store', signal: controller.signal })
       .then(async (response) => {
-        if (!response.ok) throw new Error(`Could not load booking counts (HTTP ${response.status}).`)
+        if (!response.ok) throw adminError(response, 'Could not load booking counts')
         const data: unknown = await response.json()
         const validCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
         if (!data || typeof data !== 'object' || !('pendingReview' in data) || !('confirmed' in data) || !('active' in data) ||
@@ -99,9 +101,9 @@ export default function AdminPage() {
     const midnight = window.setTimeout(refresh, Math.max(0, end.getTime() - now.getTime()) + 100)
     const onVisibilityChange = () => { if (document.visibilityState === 'visible' && new Date() >= end) refresh() }
     document.addEventListener('visibilitychange', onVisibilityChange)
-    void fetch(`${authApiBaseUrl}/api/admin/dashboard/operational-summary?${params}`, { cache: 'no-store', signal: controller.signal })
+    void fetch(`${authApiBaseUrl}/api/admin/dashboard/operational-summary?${params}`, { credentials: 'include', cache: 'no-store', signal: controller.signal })
       .then(async (response) => {
-        if (!response.ok) throw new Error(`Could not load operational summary (HTTP ${response.status}).`)
+        if (!response.ok) throw adminError(response, 'Could not load operational summary')
         const data: unknown = await response.json()
         if (!data || typeof data !== 'object' || !('bookings' in data) || !('pickups' in data) || !('estimatedRevenueDollars' in data) ||
             typeof data.bookings !== 'number' || !Number.isSafeInteger(data.bookings) || data.bookings < 0 ||
@@ -119,9 +121,9 @@ export default function AdminPage() {
 
   useEffect(() => {
     const controller = new AbortController()
-    void fetch(`${authApiBaseUrl}/api/admin/dashboard/bookings`, { cache: 'no-store', signal: controller.signal })
+    void fetch(`${authApiBaseUrl}/api/admin/dashboard/bookings`, { credentials: 'include', cache: 'no-store', signal: controller.signal })
       .then(async (response) => {
-        if (!response.ok) throw new Error(`Could not load bookings (HTTP ${response.status}).`)
+        if (!response.ok) throw adminError(response, 'Could not load bookings')
         const data: unknown = await response.json()
         if (!Array.isArray(data) || !data.every(isBooking)) throw new Error('The server returned invalid booking data.')
         if (!controller.signal.aborted) setAllBookings(data.filter((booking) => booking.status !== 'COMPLETED'))
@@ -136,9 +138,9 @@ export default function AdminPage() {
   useEffect(() => {
     if (mobileStatus !== 'COMPLETED') return
     const controller = new AbortController()
-    void fetch(`${authApiBaseUrl}/api/admin/dashboard/completed-bookings`, { cache: 'no-store', signal: controller.signal })
+    void fetch(`${authApiBaseUrl}/api/admin/dashboard/completed-bookings`, { credentials: 'include', cache: 'no-store', signal: controller.signal })
       .then(async (response) => {
-        if (!response.ok) throw new Error(`Could not load completed bookings (HTTP ${response.status}).`)
+        if (!response.ok) throw adminError(response, 'Could not load completed bookings')
         const data: unknown = await response.json()
         if (!Array.isArray(data) || !data.every(isBooking) || data.some((booking) => booking.status !== 'COMPLETED')) throw new Error('The server returned invalid completed booking data.')
         if (!controller.signal.aborted) setCompletedBookings(data)
@@ -165,7 +167,7 @@ export default function AdminPage() {
     setActionMessage('')
     try {
       const response = await fetch(`${authApiBaseUrl}/api/admin/dashboard/bookings/${encodeURIComponent(booking.bookingReference)}/status`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Admin-Request': 'booking-status' },
+        method: 'PUT', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-Admin-Request': 'booking-status' },
         body: JSON.stringify({ expectedStatus: booking.status, status: action.status }),
       })
       if (!response.ok) {
@@ -201,9 +203,10 @@ export default function AdminPage() {
       <header className="admin-header"><button className="admin-menu-button" type="button" aria-label="Toggle navigation" aria-expanded={sidebarOpen} aria-controls="admin-navigation" onClick={() => setSidebarOpen(!sidebarOpen)}><Icon name="menu" /></button><h1>Admin Dashboard</h1><div className="admin-profile"><span className="admin-avatar">A</span><span><strong>Admin</strong><small>Administrator</small></span></div></header>
       <header className="admin-mobile-header"><div><strong>♛ ROYAL LIMO</strong><small>ADMIN CONSOLE</small><h1>Dashboard</h1><time>{new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).format(today)}</time></div><button type="button" aria-label="Open menu" aria-expanded={mobileMenu === 'more'} aria-controls="admin-mobile-more" onClick={() => setMobileMenu(mobileMenu === 'more' ? null : 'more')}><Icon name="menu" /></button></header>
       <main className="admin-content">
+        {!canChangeStatus && <p className="admin-helper">This dashboard is read-only in non-production.</p>}
         {actionError && <p className="admin-count-error" role="alert">{actionError}</p>}
         {actionMessage && <p className="admin-action-message" role="status">{actionMessage}</p>}
-        {countError && <p className="admin-count-error" role="alert">{countError} Check that the local Development API and database are available. <button type="button" onClick={() => { setCountError(''); setCountAttempt((attempt) => attempt + 1) }}>Retry</button></p>}
+        {countError && <p className="admin-count-error" role="alert">{countError} <button type="button" onClick={() => { setCountError(''); setCountAttempt((attempt) => attempt + 1) }}>Retry</button></p>}
         <section className="admin-stats" aria-label="Booking status overview" aria-busy={!counts && !countError}>{([{ status: 'PENDING_REVIEW', icon: 'calendar', description: 'Awaiting admin decision', color: 'pending' }, { status: 'CONFIRMED', icon: 'checkCalendar', description: 'Ready for activation', color: 'confirmed' }, { status: 'ACTIVE', icon: 'play', description: 'Rides currently in progress', color: 'active' }] as const).map((item) => <button key={item.status} type="button" className={`admin-stat ${item.color}`} onClick={() => selectStatus(item.status)} aria-label={`${statusLabel(item.status)}: ${counts ? counts[item.status] : countError ? 'unavailable' : 'loading'}. Filter bookings.`}><span className="admin-stat-icon"><Icon name={item.icon} /></span><span className="admin-stat-text"><strong>{statusLabel(item.status)}</strong><b>{counts?.[item.status] ?? '—'}</b><span>{item.description}</span></span><Icon name="chevron" /></button>)}</section>
         <section className="admin-panel admin-bookings"><h2><Icon name="car" /> {status === 'ALL' ? 'All Bookings' : `${statusLabel(status)} Bookings`}</h2><form className="admin-filters" onSubmit={(event) => { event.preventDefault(); setFilters({ search: search.trim(), fromDate, toDate, vehicle }) }}>
           <label className="admin-search"><span className="admin-sr-only">Search booking ID, customer or phone</span><Icon name="search" /><input placeholder="Search by Booking ID, Customer, Phone..." value={search} onChange={(event) => setSearch(event.target.value)} /></label>
@@ -212,7 +215,7 @@ export default function AdminPage() {
           <label><span className="admin-sr-only">Vehicle type</span><select value={vehicle} onChange={(event) => setVehicle(event.target.value)}><option value="">All Vehicle Types</option>{vehicles.map((type) => <option key={type}>{type}</option>)}</select></label>
           <button type="submit" className="admin-search-button"><Icon name="search" /> Search</button><button type="button" className="admin-reset" onClick={reset}><Icon name="reset" /> Reset</button>
         </form>
-        {bookingError && <p className="admin-count-error" role="alert">{bookingError} Check that the local Development API and database are available. <button type="button" onClick={() => { setBookingError(''); setBookingAttempt((attempt) => attempt + 1) }}>Retry</button></p>}
+        {bookingError && <p className="admin-count-error" role="alert">{bookingError} <button type="button" onClick={() => { setBookingError(''); setBookingAttempt((attempt) => attempt + 1) }}>Retry</button></p>}
         {!allBookings && !bookingError && <p className="admin-empty" role="status">Loading bookings...</p>}
         {allBookings && <><div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Booking ID</th><th>Customer</th><th>Ride Date &amp; Time</th><th>Route (From → To)</th><th>Vehicle</th><th>Status</th><th>Actions</th></tr></thead><tbody>{bookings.map((booking) => <tr key={booking.bookingReference}><td><button className="admin-booking-link" type="button" onClick={() => showDetails(booking)}>{booking.bookingReference}</button></td><td><strong>{booking.customerName}</strong><br />{booking.phone}</td><td><strong>{formatDate(booking.pickupDateTime)}</strong><br />{formatTime(booking.pickupDateTime)}</td><td><span className="admin-route"><Icon name="pin" /> {booking.pickup}</span>{booking.via && <span className="admin-route">Via: {booking.via}</span>}<span className="admin-route"><span aria-hidden="true">→</span> {booking.dropoff}</span></td><td><strong>{booking.vehicleType}</strong></td><td><span className={`admin-status status-${booking.status.toLowerCase()}`}>{statusLabel(booking.status)}</span></td><td><div className="admin-actions">{actionsForStatus(booking.status).map((action) => <button key={action.status} className={`admin-action ${action.color}`} type="button" title={action.label} aria-label={`${action.label} ${booking.bookingReference}`} disabled={updating} onClick={() => void updateStatus(booking, action)}><Icon name={action.icon} /></button>)}</div></td></tr>)}</tbody></table>{bookings.length === 0 && <p className="admin-empty">No bookings match your filters.</p>}</div>
         <p className="admin-table-footer">Showing {bookings.length} of {allBookings.length} bookings.</p></>}</section>

@@ -1,5 +1,6 @@
 using System.Net;
 using CarLease.Api.Data;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -7,13 +8,14 @@ namespace CarLease.Api.Controllers;
 
 [ApiController]
 [Route("api/admin/dashboard")]
+[Authorize(Policy = AdminAuthController.DashboardPolicy)]
 public class AdminDashboardController(ApplicationDbContext db, IWebHostEnvironment environment) : ControllerBase
 {
     [HttpGet("booking-counts")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<ActionResult<AdminBookingCounts>> GetBookingCounts(CancellationToken cancellationToken)
     {
-        if (!IsLocalDevelopment()) return NotFound();
+        if (!AdminAccess.IsAvailable(environment, HttpContext)) return NotFound();
 
         var counts = await db.Bookings.AsNoTracking()
             .Where(booking => booking.Status == "PENDING_REVIEW" || booking.Status == "CONFIRMED" || booking.Status == "ACTIVE")
@@ -31,7 +33,7 @@ public class AdminDashboardController(ApplicationDbContext db, IWebHostEnvironme
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<ActionResult<AdminOperationalSummary>> GetOperationalSummary(DateTimeOffset? startUtc, DateTimeOffset? endUtc, CancellationToken cancellationToken)
     {
-        if (!IsLocalDevelopment()) return NotFound();
+        if (!AdminAccess.IsAvailable(environment, HttpContext)) return NotFound();
         if (startUtc is null || endUtc is null || endUtc <= startUtc || endUtc - startUtc > TimeSpan.FromHours(26))
             return BadRequest(new { message = "A valid local-day interval is required." });
 
@@ -62,7 +64,7 @@ public class AdminDashboardController(ApplicationDbContext db, IWebHostEnvironme
 
     private async Task<ActionResult<List<AdminBooking>>> ListBookings(bool completed, CancellationToken cancellationToken)
     {
-        if (!IsLocalDevelopment()) return NotFound();
+        if (!AdminAccess.IsAvailable(environment, HttpContext)) return NotFound();
 
         var bookings = await db.Bookings.AsNoTracking()
             .Where(booking => completed ? booking.Status == "COMPLETED" : booking.Status != "COMPLETED")
@@ -81,7 +83,7 @@ public class AdminDashboardController(ApplicationDbContext db, IWebHostEnvironme
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<IActionResult> UpdateStatus(string bookingReference, UpdateAdminBookingStatus request, CancellationToken cancellationToken)
     {
-        if (!IsLocalDevelopment()) return NotFound();
+        if (!AdminAccess.IsLocalDevelopment(environment, HttpContext)) return NotFound();
         if (!IsLoopbackHost(Request.Host.Host) || !Uri.TryCreate(Request.Headers.Origin.ToString(), UriKind.Absolute, out var origin) ||
             (origin.Scheme != Uri.UriSchemeHttp && origin.Scheme != Uri.UriSchemeHttps) || !IsLoopbackHost(origin.Host) ||
             Request.Headers["X-Admin-Request"] != "booking-status")
@@ -103,13 +105,6 @@ public class AdminDashboardController(ApplicationDbContext db, IWebHostEnvironme
         if (!await db.Bookings.AsNoTracking().AnyAsync(booking => booking.BookingReference == bookingReference, cancellationToken))
             return NotFound(new { message = "Booking not found." });
         return Conflict(new { message = "The booking status has changed. Refresh and try again." });
-    }
-
-    private bool IsLocalDevelopment()
-    {
-        var remoteIp = HttpContext.Connection.RemoteIpAddress;
-        if (remoteIp?.IsIPv4MappedToIPv6 == true) remoteIp = remoteIp.MapToIPv4();
-        return environment.IsDevelopment() && remoteIp is not null && IPAddress.IsLoopback(remoteIp);
     }
 
     private static bool IsLoopbackHost(string host) =>

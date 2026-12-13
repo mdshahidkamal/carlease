@@ -194,16 +194,13 @@ function BookingForm({ useGoogle, mapsError }: { useGoogle: boolean; mapsError: 
                 }),
                 credentials: 'include',
             })
-            const result = await response.json().catch(() => null) as { message?: string; detail?: string; title?: string; errors?: Record<string, string[] | string>; bookingReference?: string; status?: string } | null
             if (!response.ok) {
+                const result = await response.json().catch(() => null) as { message?: string; detail?: string; title?: string; errors?: Record<string, string[] | string> } | null
                 const validationErrors = Object.values(result?.errors ?? {}).flatMap((messages) => Array.isArray(messages) ? messages : [messages])
                 const apiError = result?.message || result?.detail || validationErrors.join(' ') || result?.title
                 throw new Error(apiError ?? `We could not submit your booking (HTTP ${response.status}).`)
             }
-            const bookingConfirmation = typeof result?.bookingReference === 'string' && result.bookingReference && typeof result.status === 'string' && result.status
-                ? `Booking reference: ${result.bookingReference} | Status: ${result.status}`
-                : 'Booking was submitted, but confirmation details are unavailable.'
-            navigate('/', { replace: true, state: { bookingConfirmation, bookingCustomerId: customer?.id } })
+            navigate('/', { replace: true })
         } catch (error) {
             setStatus({ type: 'error', text: error instanceof Error ? error.message : 'Booking submission failed.' })
         }

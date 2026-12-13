@@ -20,8 +20,6 @@ const services = [
 export default function HomePage() {
   const { customer, loading, sessionError, setCustomer, setSessionError } = useAuth()
   const location = useLocation()
-  const bookingConfirmation: unknown = location.state?.bookingConfirmation
-  const bookingCustomerId: unknown = location.state?.bookingCustomerId
   const [authOpen, setAuthOpen] = useState(() => Boolean(location.state?.openAuth))
   const [authReturnTo, setAuthReturnTo] = useState<string | null>(() => location.state?.openAuth ? location.state?.returnTo ?? '/booking' : null)
   const [signOutError, setSignOutError] = useState('')
@@ -71,7 +69,6 @@ export default function HomePage() {
           <button className="public-home-button public-home-primary" type="button" onClick={bookRide} disabled={loading}>{loading ? 'Checking sign-in…' : 'Book a Ride'}</button>
           <a className="public-home-button public-home-secondary" href="/assets/red-line-luxe-contact.vcf" download="Red-Line-Luxe-Contact.vcf">♙ Save Contact</a>
         </div>
-        {customer && customer.id === bookingCustomerId && typeof bookingConfirmation === 'string' && <p className="notice success" role="status">{bookingConfirmation}</p>}
         {customer && <CustomerBookings key={customer.id} />}
         {sessionError && <p className="auth-message error" role="alert">{sessionError} You can still try to sign in.</p>}
         {signOutError && <p className="auth-message error" role="alert">{signOutError}</p>}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { authApiBaseUrl } from '../auth/api'
 import BookingDetailsDialog from './BookingDetailsDialog'
 import { customerBookingStatus } from './bookingStatus'
@@ -18,7 +18,6 @@ export default function CustomerBookings() {
   const [state, setState] = useState<LoadState>({ type: 'loading' })
   const [attempt, setAttempt] = useState(0)
   const [selectedReference, setSelectedReference] = useState<string | null>(null)
-  const recentlyCancelled = useRef<BookingSummary | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -27,9 +26,7 @@ export default function CustomerBookings() {
         if (response.status === 401) throw new Error('Your session has expired. Please sign in again to view your rides.')
         if (!response.ok) throw new Error(`Could not load your rides (HTTP ${response.status}).`)
         const bookings: BookingSummary[] = await response.json()
-        const cancelled = recentlyCancelled.current
-        if (cancelled && !bookings.some((booking) => booking.bookingReference === cancelled.bookingReference)) bookings.push(cancelled)
-        if (!controller.signal.aborted) setState({ type: 'loaded', bookings })
+        if (!controller.signal.aborted) setState({ type: 'loaded', bookings: bookings.filter((booking) => booking.status !== 'USER_CANCELLED') })
       })
       .catch((error: unknown) => {
         if (!controller.signal.aborted) setState({ type: 'error', message: error instanceof Error ? error.message : 'Could not load your rides.' })
@@ -52,9 +49,7 @@ export default function CustomerBookings() {
     </table></div>
     </section>}
     {selectedReference && <BookingDetailsDialog key={selectedReference} reference={selectedReference} onClose={() => setSelectedReference(null)} onCancelled={(reference) => {
-      const booking = state.type === 'loaded' ? state.bookings.find((item) => item.bookingReference === reference) : undefined
-      if (booking) recentlyCancelled.current = { ...booking, status: 'USER_CANCELLED' }
-      setState((current) => current.type === 'loaded' ? { ...current, bookings: current.bookings.map((item) => item.bookingReference === reference ? { ...item, status: 'USER_CANCELLED' } : item) } : current)
+      setState((current) => current.type === 'loaded' ? { ...current, bookings: current.bookings.filter((item) => item.bookingReference !== reference) } : current)
       setAttempt((value) => value + 1)
     }} />}
   </>

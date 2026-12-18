@@ -15,6 +15,7 @@ public class CreateBookingRequest
     public double? DropoffLongitude { get; set; }
     [Required, Range(typeof(decimal), "0", "9999999999.99")] public decimal? EstimatedDistanceMiles { get; set; }
     [Required] public DateTimeOffset? PickupAtUtc { get; set; }
+    [StringLength(100)] public string? PickupTimeZoneId { get; set; }
     [Required] public Guid? VehicleId { get; set; }
     [Range(1, 12)] public int PassengerCount { get; set; }
     [Range(0, 12)] public int KidsCount { get; set; }

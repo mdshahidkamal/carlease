@@ -33,7 +33,8 @@ For local testing, use the Development launch profile and open the frontend cons
 Configure these values outside source control:
 
 - `Auth__OtpPepper`: required only when email OTP verification is enabled. Use a randomly generated secret with at least 32 characters; keep it stable while active OTP challenges exist. Store it in AWS Secrets Manager for ECS and .NET User Secrets locally. Nonprod ECS deployments inject it when `AUTH_OTP_PEPPER_SECRET_ARN` is configured.
-- `Auth__EmailFrom`: an email identity verified in Amazon SES in the configured region. ECS workflows read the sender from the environment variable `AUTH_EMAIL_FROM`.
+- `Auth__EmailFrom`: an email identity verified in Amazon SES in the configured region. ECS workflows read the sender from the environment variable `AUTH_EMAIL_FROM`; booking lifecycle notifications reuse this sender and do not change OTP delivery.
+- `Email__TransactionalNotificationsEnabled`: explicit opt-in for booking lifecycle notifications (disabled by default); enable only after applying the outbox migration in non-production.
 - `AWS_REGION`: SES region, for example `ap-southeast-2`.
 - Existing database settings (`ConnectionStrings__DefaultConnection` locally or the existing `DB_*` settings in ECS).
 

@@ -176,6 +176,44 @@ public class AdminDashboardControllerTests
         Assert.Empty(Assert.IsType<List<AdminBooking>>(Assert.IsType<OkObjectResult>(result.Result).Value));
     }
 
+    [Fact]
+    public async Task GetFailedEmailNotifications_ReturnsMaskedRecipientAndFailureDetails()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        var booking = new Booking
+        {
+            BookingReference = "RLFAILED",
+            Customer = new Customer { CustomerName = "Example", Email = "alex@example.com", Phone = "555" }
+        };
+        db.Bookings.Add(booking);
+        await db.SaveChangesAsync();
+        db.TransactionalEmailOutbox.Add(new TransactionalEmailOutbox
+        {
+            EventKey = $"{booking.Id:N}:BookingCreated:alex@example.com",
+            BookingId = booking.Id,
+            BookingReference = booking.BookingReference,
+            EventType = BookingEmailEventTypes.BookingCreated,
+            Recipient = "alex@example.com",
+            Subject = "Booking received",
+            Payload = "{}",
+            Status = TransactionalEmailOutboxStatuses.Failed,
+            AttemptCount = 3,
+            LastError = "AmazonServiceException: SES rejected request"
+        });
+        await db.SaveChangesAsync();
+
+        var result = await CreateController(db, "Development", IPAddress.Loopback)
+            .GetFailedEmailNotifications(CancellationToken.None);
+
+        var failure = Assert.Single(Assert.IsType<List<FailedEmailNotification>>(Assert.IsType<OkObjectResult>(result.Result).Value));
+        Assert.Equal("RLFAILED", failure.BookingReference);
+        Assert.Equal("a***@example.com", failure.MaskedRecipient);
+        Assert.Equal(3, failure.AttemptCount);
+        Assert.Equal("AmazonServiceException: SES rejected request", failure.LastError);
+    }
+
     private static ApplicationDbContext CreateDatabase(SqliteConnection connection)
     {
         var db = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(connection).Options);
@@ -186,7 +224,10 @@ public class AdminDashboardControllerTests
     private static AdminDashboardController CreateController(ApplicationDbContext db, string environment, IPAddress? address)
     {
         var accounts = new AdminAccountService(db, new PasswordHasher<AdminLogin>());
-        var controller = new AdminDashboardController(db, accounts, new TestEnvironment { EnvironmentName = environment }, new ConfigurationBuilder().Build());
+        var notifications = new BookingEmailNotificationService(
+            Microsoft.Extensions.Options.Options.Create(new EmailNotificationOptions()), new BookingEmailTemplateService(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<BookingEmailNotificationService>.Instance);
+        var controller = new AdminDashboardController(db, accounts, new TestEnvironment { EnvironmentName = environment }, new ConfigurationBuilder().Build(), notifications);
         var http = new DefaultHttpContext();
         http.Connection.RemoteIpAddress = address;
         controller.ControllerContext = new ControllerContext { HttpContext = http };

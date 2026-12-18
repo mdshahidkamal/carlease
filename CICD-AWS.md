@@ -107,6 +107,12 @@ Never commit credentials, connection strings or secret values to Git.
 
 The deployment workflows do not run EF Core migrations. For schema changes, generate and review the migration, back up the database, test the migration, and apply it through an authorized database administration process before deploying a compatible API version.
 
+The booking email outbox is created by `backend/Data/migrate-transactional-email-outbox.sql`. Apply and verify it in non-production before enabling `Email__TransactionalNotificationsEnabled=true`; ensure the API database role can read, insert, and update the new table. The booking time-zone column is added by `backend/Data/migrate-booking-pickup-time-zone.sql` and must also be applied before deploying this API version. The feature is disabled by default, so this setting must be an explicit non-production task configuration change after migration.
+
+Transactional mail reuses `Auth__EmailFrom`, the existing SES v2 client and the `AWS_REGION`/`AWS:Region` setting (default `ap-southeast-2`). Set `Email__AdminNotificationEmail` only if the initial `alerts@royallimoservice.us` default needs an environment override. Retry behavior can be tuned with `Email__MaximumRetryAttempts` and `Email__RetryDelayMinutes`. Do not change the production task definition or enable production notifications without separate approval. Before production rollout, verify `alerts@royallimoservice.us` in SES in the configured region, confirm production sending access, and scope the ECS application task role's `ses:SendEmail` permission to that verified identity.
+
+The worker emits structured CloudWatch logs for queue, delivery, retry and permanent-failure outcomes. Administrators can inspect the most recent 100 permanent failures at `GET /api/admin/dashboard/email-notifications/failed`; recipient addresses are masked.
+
 ## Infrastructure boundary
 
 The workflows deploy application images and ECS task definitions. They do not create or change:

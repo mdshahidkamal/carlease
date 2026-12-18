@@ -9,6 +9,8 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
 
     public DbSet<BookingStatusHistory> BookingStatusHistories => Set<BookingStatusHistory>();
 
+    public DbSet<TransactionalEmailOutbox> TransactionalEmailOutbox => Set<TransactionalEmailOutbox>();
+
     public DbSet<Vehicle> Vehicles => Set<Vehicle>();
 
     public DbSet<Customer> Customers => Set<Customer>();
@@ -33,6 +35,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         booking.Property(x => x.Via).HasMaxLength(500);
         booking.Property(x => x.Dropoff).HasMaxLength(500);
         booking.Property(x => x.Preferences).HasMaxLength(1500);
+        booking.Property(x => x.PickupTimeZoneId).HasMaxLength(100);
         booking.Property(x => x.EstimatedDistanceMiles).HasColumnName("EstimatedDistance_Miles").HasPrecision(12, 2);
         booking.Property(x => x.EstimatedAmountDollars).HasColumnName("EstimatedAmount_Dollars").HasPrecision(12, 2);
         booking.HasIndex(x => x.CustomerId);
@@ -54,6 +57,26 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         history.Property(x => x.Reason).HasMaxLength(100).IsRequired();
         history.Property(x => x.ChangedBy).HasMaxLength(100).IsRequired();
         history.HasOne(x => x.Booking).WithMany().HasForeignKey(x => x.BookingId).OnDelete(DeleteBehavior.Restrict);
+
+        var emailOutbox = modelBuilder.Entity<TransactionalEmailOutbox>();
+        emailOutbox.ToTable("TransactionalEmailOutbox", table =>
+        {
+            table.HasCheckConstraint("CK_TransactionalEmailOutbox_Status", "\"Status\" IN ('PENDING', 'PROCESSING', 'SENT', 'FAILED')");
+            table.HasCheckConstraint("CK_TransactionalEmailOutbox_AttemptCount", "\"AttemptCount\" >= 0");
+        });
+        emailOutbox.HasKey(x => x.Id);
+        emailOutbox.Property(x => x.EventKey).HasMaxLength(320).IsRequired();
+        emailOutbox.HasIndex(x => x.EventKey).IsUnique();
+        emailOutbox.Property(x => x.BookingReference).HasMaxLength(32).IsRequired();
+        emailOutbox.Property(x => x.EventType).HasMaxLength(64).IsRequired();
+        emailOutbox.Property(x => x.Recipient).HasMaxLength(320).IsRequired();
+        emailOutbox.Property(x => x.Subject).HasMaxLength(255).IsRequired();
+        emailOutbox.Property(x => x.Payload).HasColumnType("text").IsRequired();
+        emailOutbox.Property(x => x.Status).HasMaxLength(20).IsRequired();
+        emailOutbox.Property(x => x.SesMessageId).HasMaxLength(256);
+        emailOutbox.Property(x => x.LastError).HasColumnType("text");
+        emailOutbox.HasIndex(x => new { x.Status, x.NextAttemptAtUtc, x.CreatedAtUtc });
+        emailOutbox.HasOne<Booking>().WithMany().HasForeignKey(x => x.BookingId).OnDelete(DeleteBehavior.Restrict);
 
         var vehicle = modelBuilder.Entity<Vehicle>();
         vehicle.HasKey(x => x.Id);

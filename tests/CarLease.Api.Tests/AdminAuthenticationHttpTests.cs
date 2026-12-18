@@ -31,6 +31,9 @@ public class AdminAuthenticationHttpTests
         builder.Services.AddControllers().AddApplicationPart(typeof(AdminAuthController).Assembly);
         builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
         builder.Services.AddAdminAuthentication(builder.Environment);
+        builder.Services.AddOptions<EmailNotificationOptions>();
+        builder.Services.AddSingleton<BookingEmailTemplateService>();
+        builder.Services.AddScoped<BookingEmailNotificationService>();
         builder.Services.AddDbContext<ApplicationDbContext>(options => options.UseSqlite(connection));
         builder.Services.AddRateLimiter(options => options.AddFixedWindowLimiter("admin-login", limiter =>
         {

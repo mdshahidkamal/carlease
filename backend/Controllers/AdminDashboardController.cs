@@ -1,5 +1,6 @@
 using System.Net;
 using System.Security.Claims;
+using System.ComponentModel.DataAnnotations;
 using CarLease.Api.Data;
 using CarLease.Api.Models;
 using CarLease.Api.Services;
@@ -12,7 +13,7 @@ namespace CarLease.Api.Controllers;
 [ApiController]
 [Route("api/admin/dashboard")]
 [Authorize(Policy = AdminAuthController.DashboardPolicy)]
-public class AdminDashboardController(ApplicationDbContext db, AdminAccountService accounts, IWebHostEnvironment environment, IConfiguration configuration) : ControllerBase
+public class AdminDashboardController(ApplicationDbContext db, AdminAccountService accounts, IWebHostEnvironment environment, IConfiguration configuration, BookingEmailNotificationService emailNotifications) : ControllerBase
 {
     [HttpGet("booking-counts")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
@@ -81,6 +82,23 @@ public class AdminDashboardController(ApplicationDbContext db, AdminAccountServi
         return Ok(bookings);
     }
 
+    [HttpGet("email-notifications/failed")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<List<FailedEmailNotification>>> GetFailedEmailNotifications(CancellationToken cancellationToken)
+    {
+        if (!AdminAccess.IsAvailable(environment, HttpContext)) return NotFound();
+
+        var failed = await db.TransactionalEmailOutbox.AsNoTracking()
+            .Where(item => item.Status == TransactionalEmailOutboxStatuses.Failed)
+            .OrderByDescending(item => item.CreatedAtUtc)
+            .Take(100)
+            .Select(item => new { item.Id, item.BookingReference, item.EventType, item.Recipient, item.AttemptCount, item.LastError, item.CreatedAtUtc })
+            .ToListAsync(cancellationToken);
+        return Ok(failed.Select(item => new FailedEmailNotification(
+            item.Id, item.BookingReference, item.EventType, BookingEmailNotificationService.MaskAddress(item.Recipient),
+            item.AttemptCount, item.LastError, item.CreatedAtUtc)).ToList());
+    }
+
     [HttpPut("bookings/{bookingReference}/status")]
     [Consumes("application/json")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
@@ -111,6 +129,8 @@ public class AdminDashboardController(ApplicationDbContext db, AdminAccountServi
             .Where(booking => booking.Id == bookingId && booking.Status == request.ExpectedStatus)
             .ExecuteUpdateAsync(setters => setters.SetProperty(booking => booking.Status, request.Status), cancellationToken);
         if (updated != 1) return Conflict(new { message = "The booking status has changed. Refresh and try again." });
+        var booking = await db.Bookings.AsNoTracking().Include(item => item.Customer)
+            .SingleAsync(item => item.Id == bookingId.Value, cancellationToken);
         db.BookingStatusHistories.Add(new BookingStatusHistory
         {
             BookingId = bookingId.Value,
@@ -120,6 +140,8 @@ public class AdminDashboardController(ApplicationDbContext db, AdminAccountServi
             ChangedBy = $"ADMIN:{session.AdminLoginId}",
             ChangedAtUtc = DateTime.UtcNow
         });
+        await emailNotifications.EnqueueStatusChangeAsync(
+            db, booking, request.ExpectedStatus, request.Status, request.RejectionReason, cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return NoContent();
@@ -149,4 +171,10 @@ public record AdminBookingCounts(int PendingReview, int Confirmed, int Active);
 public record AdminOperationalSummary(int Bookings, int Pickups, decimal EstimatedRevenueDollars);
 public record AdminBooking(string BookingReference, string CustomerName, string Phone, DateTime PickupDateTime,
     string Pickup, string? Via, string Dropoff, string VehicleType, string Status, int PassengerCount, int BaggageCount, string? Preferences);
-public record UpdateAdminBookingStatus(string ExpectedStatus, string Status);
+public record FailedEmailNotification(Guid Id, string BookingReference, string EventType, string MaskedRecipient,
+    int AttemptCount, string? LastError, DateTime CreatedAtUtc);
+public record UpdateAdminBookingStatus(string ExpectedStatus, string Status)
+{
+    [StringLength(1000)]
+    public string? RejectionReason { get; init; }
+}

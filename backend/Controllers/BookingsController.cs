@@ -11,7 +11,7 @@ namespace CarLease.Api.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-public class BookingsController(ApplicationDbContext db) : ControllerBase
+public class BookingsController(ApplicationDbContext db, BookingEmailNotificationService emailNotifications) : ControllerBase
 {
     private const int MinimumLeadHours = 24;
 
@@ -60,10 +60,8 @@ public class BookingsController(ApplicationDbContext db) : ControllerBase
         if (session is null)
             return Unauthorized(new { message = "Please sign in to cancel this ride." });
 
-        var booking = await db.Bookings.AsNoTracking()
-            .Where(x => x.CustomerId == session.CustomerId && x.BookingReference == bookingReference)
-            .Select(x => new { x.Id, x.Status })
-            .SingleOrDefaultAsync(cancellationToken);
+        var booking = await db.Bookings.AsNoTracking().Include(x => x.Customer)
+            .SingleOrDefaultAsync(x => x.CustomerId == session.CustomerId && x.BookingReference == bookingReference, cancellationToken);
         if (booking is null) return NotFound(new { message = "Booking not found." });
         if (booking.Status != request.ExpectedStatus)
             return Conflict(new { message = "The booking status has changed. Refresh and review the latest status." });
@@ -86,6 +84,8 @@ public class BookingsController(ApplicationDbContext db) : ControllerBase
             ChangedBy = $"CUSTOMER:{session.CustomerId}",
             ChangedAtUtc = DateTime.UtcNow
         });
+        await emailNotifications.EnqueueStatusChangeAsync(
+            db, booking, booking.Status, BookingStatuses.UserCancelled, null, cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return NoContent();
@@ -122,6 +122,9 @@ public class BookingsController(ApplicationDbContext db) : ControllerBase
             return BadRequest(new { message = $"The selected vehicle supports no more than {vehicle.PassengerCapacity} passengers." });
         if (request.BaggageCount.Value > vehicle.LuggageCapacity)
             return BadRequest(new { message = $"The selected vehicle supports no more than {vehicle.LuggageCapacity} bags." });
+        var pickupTimeZoneId = request.PickupTimeZoneId?.Trim();
+        if (!string.IsNullOrEmpty(pickupTimeZoneId) && !TimeZoneInfo.TryFindSystemTimeZoneById(pickupTimeZoneId, out _))
+            return BadRequest(new { message = "Please provide a valid pickup time zone." });
 
         var booking = new Booking
         {
@@ -132,7 +135,9 @@ public class BookingsController(ApplicationDbContext db) : ControllerBase
             DropoffLatitude = request.DropoffLatitude, DropoffLongitude = request.DropoffLongitude,
             EstimatedDistanceMiles = Math.Round(request.EstimatedDistanceMiles.Value, 2, MidpointRounding.AwayFromZero),
             EstimatedAmountDollars = 0m,
-            PickupDateTime = pickupDateTime, VehicleId = vehicle.Id, VehicleType = vehicle.VehicleName,
+            PickupDateTime = pickupDateTime,
+            PickupTimeZoneId = string.IsNullOrEmpty(pickupTimeZoneId) ? null : pickupTimeZoneId,
+            VehicleId = vehicle.Id, VehicleType = vehicle.VehicleName,
             PassengerCount = request.PassengerCount, KidsCount = request.KidsCount, BaggageCount = request.BaggageCount.Value,
             Preferences = request.Preferences?.Trim()
         };
@@ -144,11 +149,14 @@ public class BookingsController(ApplicationDbContext db) : ControllerBase
             booking.BookingReference = CreateReference();
             try
             {
+                await emailNotifications.EnqueueBookingCreatedAsync(db, booking, cancellationToken);
                 await db.SaveChangesAsync(cancellationToken);
                 return StatusCode(StatusCodes.Status201Created, new CreateBookingResponse(booking.Id, booking.BookingReference, booking.Status));
             }
             catch (DbUpdateException ex) when (IsBookingReferenceConflict(ex) && attempt < maxReferenceAttempts - 1)
             {
+                foreach (var entry in db.ChangeTracker.Entries<TransactionalEmailOutbox>().Where(entry => entry.State == EntityState.Added).ToList())
+                    entry.State = EntityState.Detached;
                 db.Entry(booking).State = EntityState.Added;
             }
         }

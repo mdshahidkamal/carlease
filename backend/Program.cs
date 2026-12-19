@@ -23,6 +23,10 @@ if (emailVerificationEnabled)
         throw new InvalidOperationException("Configure Auth:EmailFrom with a verified Amazon SES sender address.");
 }
 
+var transactionalNotificationsEnabled = builder.Configuration.GetValue("Email:TransactionalNotificationsEnabled", false);
+if (transactionalNotificationsEnabled && string.IsNullOrWhiteSpace(builder.Configuration["Auth:EmailFrom"]))
+    throw new InvalidOperationException("Configure Auth:EmailFrom with a verified Amazon SES sender address when transactional notifications are enabled.");
+
 // Add services to the container.
 builder.Services.AddControllers();
 builder.Services.AddAdminAuthentication(builder.Environment);
@@ -35,6 +39,12 @@ builder.Services.AddSingleton<IAmazonSimpleEmailServiceV2>(_ => new AmazonSimple
             builder.Configuration["AWS_REGION"] ?? builder.Configuration["AWS:Region"] ?? "ap-southeast-2")
     }));
 builder.Services.AddScoped<IOtpEmailSender, SesOtpEmailSender>();
+builder.Services.AddOptions<EmailNotificationOptions>().Bind(builder.Configuration.GetSection("Email"));
+builder.Services.AddSingleton<BookingEmailTemplateService>();
+builder.Services.AddScoped<BookingEmailNotificationService>();
+builder.Services.AddScoped<ITransactionalEmailSender, SesTransactionalEmailSender>();
+builder.Services.AddScoped<TransactionalEmailOutboxProcessor>();
+builder.Services.AddHostedService<TransactionalEmailOutboxWorker>();
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;

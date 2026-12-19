@@ -187,6 +187,7 @@ function BookingForm({ useGoogle, mapsError }: { useGoogle: boolean; mapsError: 
                     dropoffLongitude: dropoffPlace.longitude,
                     estimatedDistanceMiles: distance.miles,
                     pickupAtUtc: selectedTime.toISOString(),
+                    pickupTimeZoneId: Intl.DateTimeFormat().resolvedOptions().timeZone,
                     vehicleId: selectedVehicle.id,
                     passengerCount: Number(payload.passengerCount),
                     kidsCount: Number(payload.kidsCount || 0),

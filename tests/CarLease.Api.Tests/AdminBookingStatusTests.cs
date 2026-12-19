@@ -29,9 +29,14 @@ public class AdminBookingStatusTests
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
         await using var db = CreateDatabase(connection);
-        db.Bookings.Add(new Booking { BookingReference = "RLTEST", Status = initial, Customer = new Customer { CustomerName = "Example", Phone = "555" } });
+        db.Bookings.Add(new Booking { BookingReference = "RLTEST", Status = initial, Customer = new Customer { CustomerName = "Example", Email = "customer@example.com", Phone = "555" } });
         await db.SaveChangesAsync();
-        var result = await Controller(db, "Staging").UpdateStatus("RLTEST", new(initial, next), CancellationToken.None);
+        var request = new UpdateAdminBookingStatus(initial, next)
+        {
+            RejectionReason = next == "REJECTED" ? "Vehicle unavailable" : null
+        };
+        var result = await Controller(db, "Staging", notificationsEnabled: true)
+            .UpdateStatus("RLTEST", request, CancellationToken.None);
         Assert.IsType<NoContentResult>(result);
         db.ChangeTracker.Clear();
         var booking = await db.Bookings.SingleAsync();
@@ -43,6 +48,18 @@ public class AdminBookingStatusTests
         Assert.Equal("ADMIN_STATUS_CHANGE", history.Reason);
         Assert.Equal($"ADMIN:{(await db.AdminLogins.SingleAsync()).Id}", history.ChangedBy);
         Assert.True(history.ChangedAtUtc <= DateTime.UtcNow && history.ChangedAtUtc > DateTime.UtcNow.AddMinutes(-1));
+        var notifications = await db.TransactionalEmailOutbox.ToListAsync();
+        Assert.Single(notifications);
+        Assert.Equal(next switch
+        {
+            "REJECTED" => BookingEmailEventTypes.AdminRejected,
+            "CONFIRMED" => BookingEmailEventTypes.AdminConfirmed,
+            "ACTIVE" => BookingEmailEventTypes.RideActivated,
+            "COMPLETED" => BookingEmailEventTypes.RideCompleted,
+            _ => throw new InvalidOperationException()
+        }, notifications[0].EventType);
+        if (next == "REJECTED")
+            Assert.Contains("Vehicle unavailable", new BookingEmailTemplateService().Render(notifications[0].EventType, notifications[0].Payload).TextBody);
     }
 
     [Fact]
@@ -79,12 +96,13 @@ public class AdminBookingStatusTests
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
         await using var db = CreateDatabase(connection);
-        db.Bookings.Add(new Booking { BookingReference = "RLTEST", Status = initial, Customer = new Customer { CustomerName = "Example", Phone = "555" } });
+        db.Bookings.Add(new Booking { BookingReference = "RLTEST", Status = initial, Customer = new Customer { CustomerName = "Example", Email = "customer@example.com", Phone = "555" } });
         await db.SaveChangesAsync();
-        var result = await Controller(db).UpdateStatus("RLTEST", new(initial, next), CancellationToken.None);
+        var result = await Controller(db, notificationsEnabled: true).UpdateStatus("RLTEST", new(initial, next), CancellationToken.None);
         Assert.IsType<BadRequestObjectResult>(result);
         db.ChangeTracker.Clear();
         Assert.Equal(initial, (await db.Bookings.SingleAsync()).Status);
+        Assert.Empty(await db.TransactionalEmailOutbox.ToListAsync());
     }
 
     [Fact]
@@ -93,14 +111,15 @@ public class AdminBookingStatusTests
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
         await using var db = CreateDatabase(connection);
-        db.Bookings.Add(new Booking { BookingReference = "RLTEST", Status = "REJECTED", Customer = new Customer { CustomerName = "Example", Phone = "555" } });
+        db.Bookings.Add(new Booking { BookingReference = "RLTEST", Status = "REJECTED", Customer = new Customer { CustomerName = "Example", Email = "customer@example.com", Phone = "555" } });
         await db.SaveChangesAsync();
-        var controller = Controller(db);
+        var controller = Controller(db, notificationsEnabled: true);
         Assert.IsType<ConflictObjectResult>(await controller.UpdateStatus("RLTEST", new("PENDING_REVIEW", "CONFIRMED"), CancellationToken.None));
         Assert.IsType<NotFoundObjectResult>(await controller.UpdateStatus("MISSING", new("PENDING_REVIEW", "CONFIRMED"), CancellationToken.None));
         db.ChangeTracker.Clear();
         Assert.Equal("REJECTED", (await db.Bookings.SingleAsync()).Status);
         Assert.Empty(await db.BookingStatusHistories.ToListAsync());
+        Assert.Empty(await db.TransactionalEmailOutbox.ToListAsync());
     }
 
     [Theory]
@@ -162,12 +181,13 @@ public class AdminBookingStatusTests
         await using var db = CreateDatabase(connection);
         db.Bookings.Add(new Booking { BookingReference = "RLTEST", Status = "PENDING_REVIEW", Customer = new Customer { CustomerName = "Example", Phone = "555" } });
         await db.SaveChangesAsync();
-        var controller = Controller(db, "Staging");
+        var controller = Controller(db, "Staging", notificationsEnabled: true);
         await db.Database.ExecuteSqlRawAsync("CREATE TRIGGER reject_history BEFORE INSERT ON \"BookingStatusHistory\" BEGIN SELECT RAISE(FAIL, 'audit failed'); END;");
         await Assert.ThrowsAsync<DbUpdateException>(() => controller.UpdateStatus("RLTEST", new("PENDING_REVIEW", "CONFIRMED"), CancellationToken.None));
         db.ChangeTracker.Clear();
         Assert.Equal("PENDING_REVIEW", (await db.Bookings.SingleAsync()).Status);
         Assert.Empty(await db.BookingStatusHistories.ToListAsync());
+        Assert.Empty(await db.TransactionalEmailOutbox.ToListAsync());
     }
 
     private static ApplicationDbContext CreateDatabase(SqliteConnection connection)
@@ -177,7 +197,7 @@ public class AdminBookingStatusTests
         return db;
     }
 
-    private static AdminDashboardController Controller(ApplicationDbContext db, string environment = "Development", string? address = "127.0.0.1", bool header = true)
+    private static AdminDashboardController Controller(ApplicationDbContext db, string environment = "Development", string? address = "127.0.0.1", bool header = true, bool notificationsEnabled = false)
     {
         var admin = new AdminLogin { Username = "test-admin", NormalizedUsername = "TEST-ADMIN", MustChangePassword = false };
         var session = new AdminSession { AdminLogin = admin, SecurityStamp = admin.SecurityStamp, ExpiresAtUtc = DateTime.UtcNow.AddHours(1) };
@@ -191,7 +211,11 @@ public class AdminBookingStatusTests
         if (header) http.Request.Headers["X-Admin-Request"] = "booking-status";
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Admin:AllowedOrigin"] = "https://admin.example.test" }).Build();
         var accounts = new AdminAccountService(db, new PasswordHasher<AdminLogin>());
-        return new AdminDashboardController(db, accounts, new TestEnvironment { EnvironmentName = environment }, configuration) { ControllerContext = new ControllerContext { HttpContext = http } };
+        var settings = new EmailNotificationOptions { TransactionalNotificationsEnabled = notificationsEnabled };
+        var notifications = new BookingEmailNotificationService(
+            Microsoft.Extensions.Options.Options.Create(settings), new BookingEmailTemplateService(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<BookingEmailNotificationService>.Instance);
+        return new AdminDashboardController(db, accounts, new TestEnvironment { EnvironmentName = environment }, configuration, notifications) { ControllerContext = new ControllerContext { HttpContext = http } };
     }
 
     private sealed class TestEnvironment : IWebHostEnvironment

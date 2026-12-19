@@ -45,7 +45,7 @@ public class BookingsControllerTests
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
         await using var db = CreateDatabase(connection);
-        var (controller, _, customer) = await CreateAuthenticatedController(db);
+        var (controller, _, customer) = await CreateAuthenticatedController(db, enableNotifications: true);
         var booking = new Booking { Customer = customer, BookingReference = "RLCANCEL", Status = initialStatus, PickupDateTime = DateTime.UtcNow.AddDays(1) };
         db.Bookings.Add(booking);
         await db.SaveChangesAsync();
@@ -66,6 +66,12 @@ public class BookingsControllerTests
         var list = Assert.IsType<List<CustomerBookingSummary>>(Assert.IsType<OkObjectResult>((await controller.GetMyBookings(CancellationToken.None)).Result).Value);
         Assert.Equal(BookingStatuses.UserCancelled, details.Status);
         Assert.Empty(list);
+        var notifications = await db.TransactionalEmailOutbox.ToListAsync();
+        Assert.Equal(2, notifications.Count);
+        Assert.All(notifications, notification => Assert.Equal(BookingEmailEventTypes.UserCancelled, notification.EventType));
+        Assert.Contains(notifications, notification => notification.Recipient == "alex@example.com");
+        Assert.Contains(notifications, notification => notification.Recipient == "alerts@royallimoservice.us");
+        Assert.All(notifications, notification => Assert.Contains(initialStatus, notification.Payload));
     }
 
     [Theory]
@@ -79,7 +85,7 @@ public class BookingsControllerTests
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
         await using var db = CreateDatabase(connection);
-        var (controller, _, customer) = await CreateAuthenticatedController(db);
+        var (controller, _, customer) = await CreateAuthenticatedController(db, enableNotifications: true);
         db.Bookings.Add(new Booking { Customer = customer, BookingReference = "RLTEST", Status = status });
         await db.SaveChangesAsync();
 
@@ -87,6 +93,7 @@ public class BookingsControllerTests
         db.ChangeTracker.Clear();
         Assert.Equal(status, (await db.Bookings.SingleAsync()).Status);
         Assert.Empty(await db.BookingStatusHistories.ToListAsync());
+        Assert.Empty(await db.TransactionalEmailOutbox.ToListAsync());
     }
 
     [Fact]
@@ -116,7 +123,7 @@ public class BookingsControllerTests
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
         await using var db = CreateDatabase(connection);
-        var (controller, _, customer) = await CreateAuthenticatedController(db);
+        var (controller, _, customer) = await CreateAuthenticatedController(db, enableNotifications: true);
         db.Bookings.Add(new Booking { Customer = customer, BookingReference = "RLTEST", Status = "PENDING_REVIEW" });
         await db.SaveChangesAsync();
         await db.Database.ExecuteSqlRawAsync("CREATE TRIGGER reject_history BEFORE INSERT ON \"BookingStatusHistory\" BEGIN SELECT RAISE(ABORT, 'history failure'); END;");
@@ -125,6 +132,7 @@ public class BookingsControllerTests
         db.ChangeTracker.Clear();
         Assert.Equal("PENDING_REVIEW", (await db.Bookings.SingleAsync()).Status);
         Assert.Empty(await db.BookingStatusHistories.ToListAsync());
+        Assert.Empty(await db.TransactionalEmailOutbox.ToListAsync());
     }
 
     [Fact]
@@ -133,7 +141,7 @@ public class BookingsControllerTests
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
         await using var db = CreateDatabase(connection);
-        var (controller, _, customer) = await CreateAuthenticatedController(db);
+        var (controller, _, customer) = await CreateAuthenticatedController(db, enableNotifications: true);
         db.Bookings.Add(new Booking { Customer = customer, BookingReference = "RLTEST", Status = "PENDING_REVIEW" });
         await db.SaveChangesAsync();
         await db.Database.ExecuteSqlRawAsync("CREATE TRIGGER skip_cancel BEFORE UPDATE OF \"Status\" ON \"Bookings\" BEGIN SELECT RAISE(IGNORE); END;");
@@ -142,6 +150,7 @@ public class BookingsControllerTests
         db.ChangeTracker.Clear();
         Assert.Equal("PENDING_REVIEW", (await db.Bookings.SingleAsync()).Status);
         Assert.Empty(await db.BookingStatusHistories.ToListAsync());
+        Assert.Empty(await db.TransactionalEmailOutbox.ToListAsync());
     }
 
     [Fact]
@@ -294,7 +303,7 @@ public class BookingsControllerTests
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
         await using var db = CreateDatabase(connection);
-        var (controller, vehicle, customer) = await CreateAuthenticatedController(db);
+        var (controller, vehicle, customer) = await CreateAuthenticatedController(db, enableNotifications: true);
         var request = CreateRequest();
         request.VehicleId = vehicle.Id;
         request.PickupAtUtc = DateTimeOffset.UtcNow.AddDays(1).AddMinutes(5).ToOffset(TimeSpan.FromHours(-5));
@@ -340,6 +349,31 @@ public class BookingsControllerTests
         Assert.Equal(2, booking.BaggageCount);
         Assert.Equal("Child seat", booking.Preferences);
         Assert.Equal("PENDING_REVIEW", booking.Status);
+        var notifications = await db.TransactionalEmailOutbox.ToListAsync();
+        Assert.Equal(2, notifications.Count);
+        Assert.All(notifications, notification => Assert.Equal(BookingEmailEventTypes.BookingCreated, notification.EventType));
+        Assert.Contains(notifications, notification => notification.Recipient == customer.Email);
+        Assert.Contains(notifications, notification => notification.Recipient == "alerts@royallimoservice.us");
+        Assert.All(notifications, notification => Assert.Contains(booking.BookingReference, notification.Subject));
+    }
+
+    [Fact]
+    public async Task Create_SkipsInvalidCustomerEmailButKeepsAdminAlert()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        var (controller, vehicle, customer) = await CreateAuthenticatedController(db, enableNotifications: true);
+        customer.Email = "invalid-address";
+        await db.SaveChangesAsync();
+        var request = CreateRequest();
+        request.VehicleId = vehicle.Id;
+
+        var result = await controller.Create(request, CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status201Created, Assert.IsType<ObjectResult>(result.Result).StatusCode);
+        var notification = Assert.Single(await db.TransactionalEmailOutbox.ToListAsync());
+        Assert.Equal("alerts@royallimoservice.us", notification.Recipient);
     }
 
     [Theory]
@@ -498,7 +532,8 @@ public class BookingsControllerTests
         Assert.Contains("\"LuggageCapacity\":2", json);
     }
 
-    private static async Task<(BookingsController Controller, Vehicle Vehicle, Customer Customer)> CreateAuthenticatedController(ApplicationDbContext db)
+    private static async Task<(BookingsController Controller, Vehicle Vehicle, Customer Customer)> CreateAuthenticatedController(
+        ApplicationDbContext db, bool enableNotifications = false)
     {
         var customer = new Customer { CustomerName = "Alex", Email = "alex@example.com", Phone = "+1 404 555 0100" };
         var vehicle = new Vehicle { VehicleName = "Sedan", PassengerCapacity = 3, LuggageCapacity = 2 };
@@ -511,7 +546,7 @@ public class BookingsControllerTests
         });
         db.Vehicles.Add(vehicle);
         await db.SaveChangesAsync();
-        var controller = CreateController(db);
+        var controller = CreateController(db, enableNotifications);
         controller.ControllerContext.HttpContext.Request.Headers.Cookie = $"{AuthController.SessionCookieName}={sessionToken}";
         return (controller, vehicle, customer);
     }
@@ -526,9 +561,13 @@ public class BookingsControllerTests
         return db;
     }
 
-    private static BookingsController CreateController(ApplicationDbContext db)
+    private static BookingsController CreateController(ApplicationDbContext db, bool enableNotifications = false)
     {
-        var controller = new BookingsController(db);
+        var settings = new EmailNotificationOptions { TransactionalNotificationsEnabled = enableNotifications };
+        var notifications = new BookingEmailNotificationService(
+            Microsoft.Extensions.Options.Options.Create(settings), new BookingEmailTemplateService(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<BookingEmailNotificationService>.Instance);
+        var controller = new BookingsController(db, notifications);
         controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
         return controller;
     }

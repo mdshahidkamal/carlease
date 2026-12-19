@@ -216,6 +216,7 @@ public class BookingsControllerTests
         Assert.Equal(7.4m, detail.EstimatedDistanceMiles);
         Assert.Equal(0m, detail.EstimatedAmountDollars);
         Assert.Equal("Child seat", detail.Preferences);
+        Assert.Null(detail.PaymentMethod);
         var completed = Assert.IsType<CustomerBookingDetails>(Assert.IsType<OkObjectResult>((await controller.GetMyBooking("RLCOMP", CancellationToken.None)).Result).Value);
         Assert.Equal("COMPLETED", completed.Status);
         Assert.IsType<NotFoundObjectResult>((await controller.GetMyBooking("RLOTHR", CancellationToken.None)).Result);
@@ -383,6 +384,48 @@ public class BookingsControllerTests
         Assert.Contains(notifications, notification => notification.Recipient == customer.Email);
         Assert.Contains(notifications, notification => notification.Recipient == "alerts@royallimoservice.us");
         Assert.All(notifications, notification => Assert.Contains(booking.BookingReference, notification.Subject));
+    }
+
+    [Theory]
+    [InlineData(PaymentMethods.Cash)]
+    [InlineData(PaymentMethods.Zelle)]
+    [InlineData(PaymentMethods.CreditCard)]
+    public async Task Create_PersistsPaymentMethodAndReturnsItInRideDetails(string paymentMethod)
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        var (controller, vehicle, _) = await CreateAuthenticatedController(db);
+        var request = CreateRequest();
+        request.VehicleId = vehicle.Id;
+        request.PaymentMethod = paymentMethod;
+
+        var result = await controller.Create(request, CancellationToken.None);
+        Assert.Equal(StatusCodes.Status201Created, Assert.IsType<ObjectResult>(result.Result).StatusCode);
+        db.ChangeTracker.Clear();
+        var booking = await db.Bookings.SingleAsync();
+        Assert.Equal(paymentMethod, booking.PaymentMethod);
+        var details = Assert.IsType<CustomerBookingDetails>(Assert.IsType<OkObjectResult>((await controller.GetMyBooking(booking.BookingReference, CancellationToken.None)).Result).Value);
+        Assert.Equal(paymentMethod, details.PaymentMethod);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("cash")]
+    [InlineData("OTHER")]
+    public async Task Create_RejectsMissingOrUnsupportedPaymentMethod(string? paymentMethod)
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        var (controller, vehicle, _) = await CreateAuthenticatedController(db);
+        var request = CreateRequest();
+        request.VehicleId = vehicle.Id;
+        request.PaymentMethod = paymentMethod;
+
+        Assert.IsType<BadRequestObjectResult>((await controller.Create(request, CancellationToken.None)).Result);
+        Assert.Empty(await db.Bookings.ToListAsync());
     }
 
     [Theory]
@@ -697,6 +740,7 @@ public class BookingsControllerTests
         PickupAtUtc = DateTimeOffset.UtcNow.AddDays(1).AddMinutes(5),
         VehicleId = Guid.NewGuid(),
         PassengerCount = 1,
-        BaggageCount = 0
+        BaggageCount = 0,
+        PaymentMethod = PaymentMethods.Cash
     };
 }

@@ -154,7 +154,7 @@ public class AdminDashboardControllerTests
         var customer = new Customer { CustomerName = "Example", Phone = "555" };
         var time = new DateTime(2026, 11, 25, 12, 0, 0, DateTimeKind.Utc);
         db.Bookings.AddRange(
-            new Booking { Customer = customer, BookingReference = "RLA", Pickup = "Origin", Via = "Stop", Dropoff = "Destination", PickupDateTime = time, VehicleType = "Sedan", Status = "PENDING_REVIEW", PassengerCount = 2, BaggageCount = 1, Preferences = "Child seat" },
+            new Booking { Customer = customer, BookingReference = "RLA", Pickup = "Origin", Via = "Stop", Dropoff = "Destination", PickupDateTime = time, VehicleType = "Sedan", Status = "PENDING_REVIEW", PassengerCount = 2, BaggageCount = 1, Preferences = "Child seat", PaymentMethod = PaymentMethods.Zelle },
             new Booking { Customer = customer, BookingReference = "RLF", PickupDateTime = time.AddDays(1), Status = "PENDING_REVIEW" },
             new Booking { Customer = customer, BookingReference = "RLG", PickupDateTime = time.AddDays(1), Status = "PENDING_REVIEW" },
             new Booking { Customer = customer, BookingReference = "RLB", PickupDateTime = time.AddDays(2), Status = "CONFIRMED" },
@@ -179,6 +179,8 @@ public class AdminDashboardControllerTests
         Assert.Equal(2, pending.PassengerCount);
         Assert.Equal(1, pending.BaggageCount);
         Assert.Equal("Child seat", pending.Preferences);
+        Assert.Equal(PaymentMethods.Zelle, pending.PaymentMethod);
+        Assert.Null(bookings.Single(booking => booking.BookingReference == "RLF").PaymentMethod);
         var completedBooking = await db.Bookings.SingleAsync(booking => booking.BookingReference == "RLE");
         db.BookingStatusHistories.Add(new BookingStatusHistory { BookingId = completedBooking.Id, PreviousStatus = "ACTIVE", NewStatus = "COMPLETED", Reason = "ADMIN_STATUS_CHANGE", ChangedBy = "ADMIN:test", ChangedAtUtc = DateTime.UtcNow.AddMinutes(-1) });
         await db.SaveChangesAsync();
@@ -196,7 +198,7 @@ public class AdminDashboardControllerTests
         await using var db = CreateDatabase(connection);
         var now = DateTime.UtcNow;
         var customer = new Customer { CustomerName = "Example", Phone = "555" };
-        var newest = new Booking { Customer = customer, BookingReference = "RLNEW", Status = "COMPLETED", PickupDateTime = now.AddDays(-30) };
+        var newest = new Booking { Customer = customer, BookingReference = "RLNEW", Status = "COMPLETED", PickupDateTime = now.AddDays(-30), PaymentMethod = PaymentMethods.CreditCard };
         var older = new Booking { Customer = customer, BookingReference = "RLOLD", Status = "COMPLETED", PickupDateTime = now };
         var expired = new Booking { Customer = customer, BookingReference = "RLEXPIRED", Status = "COMPLETED" };
         var noHistory = new Booking { Customer = customer, BookingReference = "RLUNKNOWN", Status = "COMPLETED" };
@@ -215,6 +217,8 @@ public class AdminDashboardControllerTests
         Assert.Equal(new[] { "RLNEW", "RLOLD" }, bookings.Select(booking => booking.BookingReference));
         Assert.Equal(now.AddMinutes(-1), bookings[0].CompletedAtUtc);
         Assert.Equal(now.AddDays(-6).AddHours(-23), bookings[1].CompletedAtUtc);
+        Assert.Equal(PaymentMethods.CreditCard, bookings[0].PaymentMethod);
+        Assert.Null(bookings[1].PaymentMethod);
     }
 
     [DisposablePostgresFact]
@@ -228,7 +232,7 @@ public class AdminDashboardControllerTests
         Assert.True(await db.Database.EnsureCreatedAsync());
         var now = DateTime.UtcNow;
         var customer = new Customer { CustomerName = "Example", Phone = "555" };
-        var recent = new Booking { Customer = customer, BookingReference = "RLRECENT", Status = "COMPLETED", PickupDateTime = now.AddDays(-30) };
+        var recent = new Booking { Customer = customer, BookingReference = "RLRECENT", Status = "COMPLETED", PickupDateTime = now.AddDays(-30), PaymentMethod = PaymentMethods.Zelle };
         var older = new Booking { Customer = customer, BookingReference = "RLOLD", Status = "COMPLETED", PickupDateTime = now };
         var expired = new Booking { Customer = customer, BookingReference = "RLEXPIRED", Status = "COMPLETED", PickupDateTime = now };
         db.Bookings.AddRange(recent, older, expired);
@@ -241,6 +245,8 @@ public class AdminDashboardControllerTests
         var bookings = Assert.IsType<List<AdminBooking>>(Assert.IsType<OkObjectResult>(result.Result).Value);
         Assert.Equal(new[] { "RLRECENT", "RLOLD" }, bookings.Select(booking => booking.BookingReference));
         Assert.All(bookings, booking => Assert.NotNull(booking.CompletedAtUtc));
+        Assert.Equal(PaymentMethods.Zelle, bookings[0].PaymentMethod);
+        Assert.Null(bookings[1].PaymentMethod);
     }
 
     [Fact]

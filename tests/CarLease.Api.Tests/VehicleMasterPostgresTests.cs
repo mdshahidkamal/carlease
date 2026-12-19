@@ -26,6 +26,37 @@ public class VehicleMasterPostgresTests
             await using var command = new NpgsqlCommand(sql, connection);
             await command.ExecuteNonQueryAsync();
         }
+        await using (var legacy = new NpgsqlCommand("""
+            ALTER TABLE public."Bookings" DROP COLUMN "PaymentMethod";
+            INSERT INTO public."Customers" ("Id", "CustomerName", "Phone") VALUES ('00000000-0000-0000-0000-000000000001', 'Legacy', '555');
+            INSERT INTO public."Bookings" ("Id", "BookingReference", "CustomerId", "Pickup", "Dropoff", "PickupDateTime", "VehicleType", "PassengerCount")
+            VALUES ('00000000-0000-0000-0000-000000000002', 'RLLEGACY', '00000000-0000-0000-0000-000000000001', 'A', 'B', now(), 'Sedan', 1);
+            """, connection)) await legacy.ExecuteNonQueryAsync();
+        var paymentMigration = await File.ReadAllTextAsync(Path.Combine(root, "backend", "Data", "migrate-booking-payment-method.sql"));
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            await using var migrate = new NpgsqlCommand(paymentMigration, connection);
+            await migrate.ExecuteNonQueryAsync();
+        }
+        await using (var legacyPayment = new NpgsqlCommand("SELECT \"PaymentMethod\" FROM public.\"Bookings\" WHERE \"BookingReference\" = 'RLLEGACY'", connection))
+            Assert.Equal(DBNull.Value, await legacyPayment.ExecuteScalarAsync());
+        await using (var invalidPayment = new NpgsqlCommand("UPDATE public.\"Bookings\" SET \"PaymentMethod\" = 'OTHER' WHERE \"BookingReference\" = 'RLLEGACY'", connection))
+        {
+            var error = await Assert.ThrowsAsync<PostgresException>(() => invalidPayment.ExecuteNonQueryAsync());
+            Assert.Equal(PostgresErrorCodes.CheckViolation, error.SqlState);
+        }
+        foreach (var script in new[] { "migrate-admin-login.sql", "migrate-payment-receipts.sql", "migrate-payment-receipts.sql" })
+        {
+            var sql = await File.ReadAllTextAsync(Path.Combine(root, "backend", "Data", script));
+            await using var migrate = new NpgsqlCommand(sql, connection);
+            await migrate.ExecuteNonQueryAsync();
+        }
+        await using (var receipt = new NpgsqlCommand("""
+            INSERT INTO public."AdminLogins" ("Id", "Username", "NormalizedUsername", "PasswordHash", "SecurityStamp", "MustChangePassword", "IsActive", "CreatedAtUtc")
+            VALUES ('00000000-0000-0000-0000-000000000003', 'test', 'TEST', 'test', '00000000-0000-0000-0000-000000000004', false, true, now());
+            INSERT INTO public."PaymentReceipts" ("Id", "BookingId", "PaidAmountDollars", "PaymentMethod", "IssuedAtUtc", "IssuedByAdminId", "ImageSvg")
+            VALUES ('00000000-0000-0000-0000-000000000005', '00000000-0000-0000-0000-000000000002', 12.50, 'CASH', now(), '00000000-0000-0000-0000-000000000003', '<svg/>');
+            """, connection)) await receipt.ExecuteNonQueryAsync();
         var options = new DbContextOptionsBuilder<ApplicationDbContext>().UseNpgsql(connectionString).Options;
         await using var first = new ApplicationDbContext(options);
         await using var second = new ApplicationDbContext(options);

@@ -80,7 +80,7 @@ public class AdminBookingStatusTests
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
         await using var db = CreateDatabase(connection);
-        db.Bookings.Add(new Booking { BookingReference = "RLTEST", Status = "ACTIVE", Customer = new Customer { CustomerName = "Example", Phone = "555" } });
+        db.Bookings.Add(new Booking { BookingReference = "RLTEST", Status = "ACTIVE", PaymentMethod = PaymentMethods.Cash, Customer = new Customer { CustomerName = "Example", Phone = "555" } });
         await db.SaveChangesAsync();
         var controller = Controller(db);
         var before = await controller.GetBookings(CancellationToken.None);
@@ -89,9 +89,16 @@ public class AdminBookingStatusTests
         var after = await controller.GetBookings(CancellationToken.None);
         Assert.Empty(Assert.IsType<List<AdminBooking>>(Assert.IsType<OkObjectResult>(after.Result).Value));
         var completed = await controller.GetCompletedBookings(CancellationToken.None);
-        Assert.Equal("RLTEST", Assert.Single(Assert.IsType<List<AdminBooking>>(Assert.IsType<OkObjectResult>(completed.Result).Value)).BookingReference);
+        var completedBooking = Assert.Single(Assert.IsType<List<AdminBooking>>(Assert.IsType<OkObjectResult>(completed.Result).Value));
+        Assert.Equal("RLTEST", completedBooking.BookingReference);
+        Assert.Equal(PaymentMethods.Cash, completedBooking.PaymentMethod);
         db.ChangeTracker.Clear();
-        Assert.Equal("COMPLETED", (await db.Bookings.SingleAsync()).Status);
+        var booking = await db.Bookings.SingleAsync();
+        Assert.Equal("COMPLETED", booking.Status);
+        Assert.Equal(PaymentMethods.Cash, booking.PaymentMethod);
+        var receipt = await db.PaymentReceipts.SingleAsync();
+        Assert.Equal(PaymentMethods.Zelle, receipt.PaymentMethod);
+        Assert.Contains("Zelle", receipt.ImageSvg);
     }
 
     [Theory]

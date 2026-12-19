@@ -40,6 +40,7 @@ CREATE TABLE "Bookings" (
 	"EstimatedDistance_Miles" numeric(12,2),
 	"EstimatedAmount_Dollars" numeric(12,2) NOT NULL DEFAULT 0,
 	"PickupDateTime" timestamp with time zone NOT NULL,
+	"PaymentMethod" varchar(20) CONSTRAINT "CK_Bookings_PaymentMethod" CHECK ("PaymentMethod" IS NULL OR "PaymentMethod" IN ('CASH', 'ZELLE', 'CREDIT_CARD')),
 	"VehicleType" text NOT NULL,
 	"VehicleId" uuid REFERENCES "Vehicles" ("Id") ON UPDATE CASCADE ON DELETE RESTRICT,
 	"PassengerCount" integer NOT NULL CHECK ("PassengerCount" BETWEEN 1 AND 12),

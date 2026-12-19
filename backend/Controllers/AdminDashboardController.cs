@@ -89,7 +89,7 @@ public class AdminDashboardController(ApplicationDbContext db, AdminAccountServi
             orderby completion.CompletedAtUtc descending, booking.BookingReference
             select new AdminBooking(booking.BookingReference, booking.Customer.CustomerName,
                 booking.Customer.Phone, booking.PickupDateTime, booking.Pickup, booking.Via, booking.Dropoff,
-                booking.VehicleType, booking.Status, booking.PassengerCount, booking.BaggageCount, booking.Preferences)
+                booking.VehicleType, booking.Status, booking.PassengerCount, booking.BaggageCount, booking.Preferences, booking.PaymentMethod)
                 { CompletedAtUtc = completion.CompletedAtUtc }).ToListAsync(cancellationToken);
         return Ok(bookings);
     }
@@ -105,7 +105,7 @@ public class AdminDashboardController(ApplicationDbContext db, AdminAccountServi
             .ThenBy(booking => booking.BookingReference)
             .Select(booking => new AdminBooking(booking.BookingReference, booking.Customer.CustomerName,
                 booking.Customer.Phone, booking.PickupDateTime, booking.Pickup, booking.Via, booking.Dropoff,
-                booking.VehicleType, booking.Status, booking.PassengerCount, booking.BaggageCount, booking.Preferences))
+                booking.VehicleType, booking.Status, booking.PassengerCount, booking.BaggageCount, booking.Preferences, booking.PaymentMethod))
             .ToListAsync(cancellationToken);
         return Ok(bookings);
     }
@@ -150,7 +150,7 @@ public class AdminDashboardController(ApplicationDbContext db, AdminAccountServi
         if (request.Status == "COMPLETED" && (request.Payment is null ||
             request.Payment.AmountDollars <= 0 || request.Payment.AmountDollars > 9999999999.99m ||
             decimal.Round(request.Payment.AmountDollars, 2) != request.Payment.AmountDollars ||
-            request.Payment.Method is not ("CASH" or "ZELLE" or "CREDIT_CARD")))
+            !PaymentMethods.IsValid(request.Payment.Method)))
             return BadRequest(new { message = "Confirm the amount received and payment method before completing the ride." });
         if (request.Status != "COMPLETED" && request.Payment is not null)
             return BadRequest(new { message = "Payment confirmation is only accepted when completing a ride." });
@@ -201,7 +201,7 @@ public class AdminDashboardController(ApplicationDbContext db, AdminAccountServi
 public record AdminBookingCounts(int PendingReview, int Confirmed, int Active);
 public record AdminOperationalSummary(int Bookings, int Pickups, decimal EstimatedRevenueDollars, decimal NewBookingEstimatesDollars);
 public record AdminBooking(string BookingReference, string CustomerName, string Phone, DateTime PickupDateTime,
-    string Pickup, string? Via, string Dropoff, string VehicleType, string Status, int PassengerCount, int BaggageCount, string? Preferences)
+    string Pickup, string? Via, string Dropoff, string VehicleType, string Status, int PassengerCount, int BaggageCount, string? Preferences, string? PaymentMethod)
 {
     public DateTime? CompletedAtUtc { get; init; }
 }

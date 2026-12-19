@@ -32,9 +32,11 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         var booking = modelBuilder.Entity<Booking>();
+        booking.ToTable("Bookings", table => table.HasCheckConstraint("CK_Bookings_PaymentMethod", "\"PaymentMethod\" IS NULL OR \"PaymentMethod\" IN ('CASH', 'ZELLE', 'CREDIT_CARD')"));
         booking.HasKey(x => x.Id);
         booking.HasIndex(x => x.BookingReference).IsUnique();
         booking.Property(x => x.BookingReference).HasMaxLength(32);
+        booking.Property(x => x.PaymentMethod).HasMaxLength(20);
         booking.Property(x => x.Pickup).HasMaxLength(500);
         booking.Property(x => x.Via).HasMaxLength(500);
         booking.Property(x => x.Dropoff).HasMaxLength(500);

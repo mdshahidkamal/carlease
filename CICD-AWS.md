@@ -111,6 +111,8 @@ The booking email outbox is created by `backend/Data/migrate-transactional-email
 
 Booking validation and email pickup times require standard .NET globalization and current operating-system time-zone data. Do not enable invariant globalization; custom runtime images must include ICU and time-zone data. Pickup time zones currently come from the customer's browser.
 
+Apply `backend/Data/migrate-booking-payment-method.sql` before deploying the updated API or booking auto-rejection Lambda, which shares the booking model. Existing bookings remain unspecified; new bookings require Cash, Zelle or Credit Card. This records a preference and does not process a payment.
+
 Apply `backend/Data/migrate-vehicle-rates.sql` before deploying the per-mile pricing API. Review the active fleet and configure a positive `RatePerMile` for every vehicle offered for booking; unpriced vehicles cannot be booked. The requested Chevrolet Outlander is not present in the seeded fleet, which contains a Chevrolet Suburban; its rate must be confirmed rather than assumed. Existing booking estimates are not recalculated when rates change.
 
 Apply `backend/Data/migrate-vehicle-master.sql` after the rates migration and before deploying this API, including for databases created using `booking-schema.sql`. The migration leaves unknown legacy make, model and type values empty; administrators must complete these before editing a legacy vehicle. Grant the application database role SELECT and INSERT on `VehicleAudit` and SELECT, INSERT and UPDATE on `Vehicles` (the booking transaction uses a row lock). Create, update and status changes write vehicle and audit data in one database transaction. Verify migration and permissions in non-production before deployment.

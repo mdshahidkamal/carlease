@@ -1,4 +1,5 @@
 using Amazon;
+using Amazon.S3;
 using Amazon.SimpleEmailV2;
 using CarLease.Api.Data;
 using CarLease.Api.Services;
@@ -32,6 +33,8 @@ builder.Services.AddControllers();
 builder.Services.AddAdminAuthentication(builder.Environment);
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
+builder.Services.AddSingleton<IAmazonS3>(_ => new AmazonS3Client(RegionEndpoint.GetBySystemName(
+    builder.Configuration["AWS_REGION"] ?? builder.Configuration["AWS:Region"] ?? "ap-southeast-2")));
 builder.Services.AddSingleton<IAmazonSimpleEmailServiceV2>(_ => new AmazonSimpleEmailServiceV2Client(
     new AmazonSimpleEmailServiceV2Config
     {

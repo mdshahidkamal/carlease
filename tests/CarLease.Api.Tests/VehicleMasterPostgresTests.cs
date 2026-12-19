@@ -1,0 +1,60 @@
+using CarLease.Api.Data;
+using CarLease.Api.Models;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using Xunit;
+
+namespace CarLease.Api.Tests;
+
+public class VehicleMasterPostgresTests
+{
+    [DisposablePostgresFact]
+    public async Task MigrationsAndVehicleRowLock_WorkOnPostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("CARLEASE_TEST_POSTGRES")!;
+        var connectionBuilder = new NpgsqlConnectionStringBuilder(connectionString);
+        if (connectionBuilder.Host is not ("localhost" or "127.0.0.1") || !connectionBuilder.Database!.StartsWith("carlease_vm_test_", StringComparison.Ordinal))
+            throw new InvalidOperationException("Vehicle migration tests require an isolated local carlease_vm_test_ database.");
+        var root = Environment.GetEnvironmentVariable("CARLEASE_TEST_REPOSITORY_ROOT") ?? throw new InvalidOperationException("Set CARLEASE_TEST_REPOSITORY_ROOT.");
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using (var check = new NpgsqlCommand("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'", connection))
+            Assert.Equal(0L, (long)(await check.ExecuteScalarAsync())!);
+        foreach (var script in new[] { "booking-schema.sql", "migrate-vehicle-rates.sql", "migrate-vehicle-master.sql", "migrate-vehicle-master.sql" })
+        {
+            var sql = await File.ReadAllTextAsync(Path.Combine(root, "backend", "Data", script));
+            await using var command = new NpgsqlCommand(sql, connection);
+            await command.ExecuteNonQueryAsync();
+        }
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>().UseNpgsql(connectionString).Options;
+        await using var first = new ApplicationDbContext(options);
+        await using var second = new ApplicationDbContext(options);
+        var vehicle = await first.Vehicles.SingleAsync(v => v.VehicleCode == "LEXUS_RX350");
+        Assert.Equal(2m, vehicle.RatePerMile);
+        Assert.NotEqual(Guid.Empty, vehicle.Revision);
+        first.VehicleAudits.Add(new VehicleAudit { VehicleId = vehicle.Id, AdminId = Guid.NewGuid(), Action = "TEST", AfterJson = "{}" });
+        await first.SaveChangesAsync();
+        Assert.Equal(1, await first.VehicleAudits.CountAsync());
+        first.ChangeTracker.Clear();
+        await using var transaction = await first.Database.BeginTransactionAsync();
+        var locked = await first.Vehicles.FromSqlInterpolated($"SELECT * FROM \"Vehicles\" WHERE \"Id\" = {vehicle.Id} FOR UPDATE").AsNoTracking().SingleOrDefaultAsync();
+        Assert.NotNull(locked);
+        Assert.True(locked.IsActive);
+        await second.Database.OpenConnectionAsync();
+        await second.Database.ExecuteSqlRawAsync("SET lock_timeout = '500ms'");
+        var blocked = await Assert.ThrowsAsync<InvalidOperationException>(() => second.Vehicles.Where(v => v.Id == vehicle.Id).ExecuteUpdateAsync(s => s.SetProperty(v => v.IsActive, false)));
+        Assert.Equal(PostgresErrorCodes.LockNotAvailable, Assert.IsType<PostgresException>(blocked.InnerException).SqlState);
+        await transaction.CommitAsync();
+        Assert.Equal(1, await second.Vehicles.Where(v => v.Id == vehicle.Id).ExecuteUpdateAsync(s => s.SetProperty(v => v.IsActive, false)));
+        Assert.False(await first.Vehicles.AsNoTracking().Where(v => v.Id == vehicle.Id).Select(v => v.IsActive).SingleAsync());
+    }
+
+    private sealed class DisposablePostgresFactAttribute : FactAttribute
+    {
+        public DisposablePostgresFactAttribute()
+        {
+            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CARLEASE_TEST_POSTGRES")))
+                Skip = "Set CARLEASE_TEST_POSTGRES to an empty isolated local carlease_vm_test_ database.";
+        }
+    }
+}

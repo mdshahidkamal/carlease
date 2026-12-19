@@ -18,6 +18,7 @@ CREATE TABLE "Vehicles" (
     "PassengerCapacity" integer NOT NULL CHECK ("PassengerCapacity" > 0),
     "LuggageCapacity" integer NOT NULL DEFAULT 0 CHECK ("LuggageCapacity" >= 0),
     "BaseFare" numeric(12,2) NOT NULL DEFAULT 0 CHECK ("BaseFare" >= 0),
+    "RatePerMile" numeric(12,2) CHECK ("RatePerMile" > 0),
     "IsActive" boolean NOT NULL DEFAULT true,
     "CreatedAt" timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "UpdatedAt" timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -66,7 +67,7 @@ CREATE TABLE "BookingStatusHistory" (
 );
 CREATE INDEX "IX_BookingStatusHistory_BookingId" ON "BookingStatusHistory" ("BookingId");
 
-INSERT INTO "Vehicles" ("VehicleCode", "VehicleName", "Description", "PassengerCapacity", "LuggageCapacity", "BaseFare") VALUES
-    ('LEXUS_RX350', 'Lexus RX350', 'Lexus RX350', 3, 3, 0),
-    ('MITSUBISHI_OUTLANDER', 'Mitsubishi Outlander', 'Mitsubishi Outlander', 4, 3, 0),
-    ('CHEVROLET_SUBURBAN', 'Chevrolet Suburban', 'Chevrolet Suburban', 7, 6, 0);
+INSERT INTO "Vehicles" ("VehicleCode", "VehicleName", "Description", "PassengerCapacity", "LuggageCapacity", "BaseFare", "RatePerMile") VALUES
+    ('LEXUS_RX350', 'Lexus RX350', 'Lexus RX350', 3, 3, 0, 2),
+    ('MITSUBISHI_OUTLANDER', 'Mitsubishi Outlander', 'Mitsubishi Outlander', 4, 3, 0, 2),
+    ('CHEVROLET_SUBURBAN', 'Chevrolet Suburban', 'Chevrolet Suburban', 7, 6, 0, NULL);

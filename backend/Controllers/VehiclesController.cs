@@ -14,7 +14,7 @@ public class VehiclesController(ApplicationDbContext db) : ControllerBase
         var vehicles = await db.Vehicles.AsNoTracking()
             .Where(vehicle => vehicle.IsActive)
             .OrderBy(vehicle => vehicle.VehicleName)
-            .Select(vehicle => new { vehicle.Id, vehicle.VehicleName, vehicle.PassengerCapacity, vehicle.LuggageCapacity })
+            .Select(vehicle => new { vehicle.Id, vehicle.VehicleName, vehicle.PassengerCapacity, vehicle.LuggageCapacity, vehicle.RatePerMile, HasImage = vehicle.ImageKey != null })
             .ToListAsync(cancellationToken);
         return Ok(vehicles);
     }

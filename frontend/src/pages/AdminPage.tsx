@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { authApiBaseUrl } from '../auth/api'
+import VehicleMaster from './VehicleMaster'
 import './AdminPage.css'
 
 type Status = 'PENDING_REVIEW' | 'CONFIRMED' | 'ACTIVE' | 'REJECTED' | 'COMPLETED'
 type CountStatus = 'PENDING_REVIEW' | 'CONFIRMED' | 'ACTIVE'
 type BookingCounts = Record<CountStatus, number>
-type OperationalSummary = { bookings: number; pickups: number; estimatedRevenueDollars: number }
+type OperationalSummary = { bookings: number; pickups: number; estimatedRevenueDollars: number; newBookingEstimatesDollars: number }
 type Booking = { bookingReference: string; customerName: string; phone: string; pickupDateTime: string; pickup: string; via: string | null; dropoff: string; vehicleType: string; status: string; passengerCount: number; baggageCount: number; preferences: string | null }
 type BookingAction = { status: 'CONFIRMED' | 'REJECTED' | 'ACTIVE' | 'COMPLETED'; label: string; icon: IconName; color: string }
 type IconName = 'menu' | 'dashboard' | 'car' | 'chart' | 'user' | 'users' | 'clock' | 'settings' | 'calendar' | 'checkCalendar' | 'play' | 'pin' | 'money' | 'search' | 'reset' | 'eye' | 'close' | 'check' | 'layers' | 'chevron'
@@ -42,6 +43,7 @@ const statusLinks: { label: string; status: Status | 'ALL' }[] = [
 
 export default function AdminPage({ canChangeStatus }: { canChangeStatus: boolean }) {
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [vehicleMaster, setVehicleMaster] = useState(false)
   const [status, setStatus] = useState<Status | 'ALL'>('ALL')
   const [mobileStatus, setMobileStatus] = useState<Status | 'ALL'>('ALL')
   const [mobileMenu, setMobileMenu] = useState<'rides' | 'more' | null>(null)
@@ -105,12 +107,13 @@ export default function AdminPage({ canChangeStatus }: { canChangeStatus: boolea
       .then(async (response) => {
         if (!response.ok) throw adminError(response, 'Could not load operational summary')
         const data: unknown = await response.json()
-        if (!data || typeof data !== 'object' || !('bookings' in data) || !('pickups' in data) || !('estimatedRevenueDollars' in data) ||
+        if (!data || typeof data !== 'object' || !('bookings' in data) || !('pickups' in data) || !('estimatedRevenueDollars' in data) || !('newBookingEstimatesDollars' in data) ||
             typeof data.bookings !== 'number' || !Number.isSafeInteger(data.bookings) || data.bookings < 0 ||
             typeof data.pickups !== 'number' || !Number.isSafeInteger(data.pickups) || data.pickups < 0 ||
-            typeof data.estimatedRevenueDollars !== 'number' || !Number.isFinite(data.estimatedRevenueDollars) || data.estimatedRevenueDollars < 0)
+            typeof data.estimatedRevenueDollars !== 'number' || !Number.isFinite(data.estimatedRevenueDollars) || data.estimatedRevenueDollars < 0 ||
+            typeof data.newBookingEstimatesDollars !== 'number' || !Number.isFinite(data.newBookingEstimatesDollars) || data.newBookingEstimatesDollars < 0)
           throw new Error('The server returned an invalid operational summary.')
-        if (!controller.signal.aborted) setSummary({ bookings: data.bookings, pickups: data.pickups, estimatedRevenueDollars: data.estimatedRevenueDollars })
+        if (!controller.signal.aborted) setSummary({ bookings: data.bookings, pickups: data.pickups, estimatedRevenueDollars: data.estimatedRevenueDollars, newBookingEstimatesDollars: data.newBookingEstimatesDollars })
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return
@@ -155,9 +158,9 @@ export default function AdminPage({ canChangeStatus }: { canChangeStatus: boolea
   const vehicles = [...new Set((allBookings ?? []).map((booking) => booking.vehicleType).filter(Boolean))].sort()
   const mobileBookings = mobileStatus === 'COMPLETED' ? completedBookings : allBookings?.filter((booking) => mobileStatus === 'ALL' || booking.status === mobileStatus || (mobileStatus === 'REJECTED' && booking.status === 'AUTO_REJECTED')) ?? null
   function clearFilters() { setSearch(''); setFromDate(''); setToDate(''); setVehicle(''); setFilters({ search: '', fromDate: '', toDate: '', vehicle: '' }) }
-  function reset() { clearFilters(); setStatus('ALL'); setMobileStatus('ALL'); setMobileMenu(null); setSidebarOpen(false) }
-  function selectStatus(next: Status | 'ALL') { clearFilters(); setStatus(next); setMobileStatus(next); setMobileMenu(null); setSidebarOpen(false) }
-  function selectMobileStatus(next: Status | 'ALL') { clearFilters(); setMobileStatus(next); setCompletedBookings(null); setCompletedError(''); if (next === 'COMPLETED' && mobileStatus === next) setCompletedAttempt((attempt) => attempt + 1); setMobileMenu(null) }
+  function reset() { setVehicleMaster(false); clearFilters(); setStatus('ALL'); setMobileStatus('ALL'); setMobileMenu(null); setSidebarOpen(false) }
+  function selectStatus(next: Status | 'ALL') { setVehicleMaster(false); clearFilters(); setStatus(next); setMobileStatus(next); setMobileMenu(null); setSidebarOpen(false) }
+  function selectMobileStatus(next: Status | 'ALL') { setVehicleMaster(false); clearFilters(); setMobileStatus(next); setCompletedBookings(null); setCompletedError(''); if (next === 'COMPLETED' && mobileStatus === next) setCompletedAttempt((attempt) => attempt + 1); setMobileMenu(null) }
   function showDetails(booking: Booking) { setSelected(booking); dialog.current?.showModal() }
   async function updateStatus(booking: Booking, action: BookingAction) {
     if (actionInFlight.current || !window.confirm(`${action.label} booking ${booking.bookingReference}? This changes its status in the database.`)) return
@@ -195,7 +198,7 @@ export default function AdminPage({ canChangeStatus }: { canChangeStatus: boolea
         <button className="admin-nav-main is-current" type="button" onClick={reset}><Icon name="dashboard" />Dashboard</button>
         <p className="admin-nav-heading"><Icon name="car" /> Ride Management</p>
         <div className="admin-status-nav">{statusLinks.map((item) => <button key={item.status} type="button" className={status === item.status && status !== 'ALL' ? 'is-selected' : ''} onClick={() => selectStatus(item.status)}>{item.label}{(item.status === 'PENDING_REVIEW' || item.status === 'CONFIRMED' || item.status === 'ACTIVE') && <span>{counts?.[item.status] ?? '—'}</span>}</button>)}</div>
-        <div className="admin-nav-secondary">{navigation.map((item) => <button key={item.name} type="button" disabled title="Coming soon"><Icon name={item.icon} />{item.name}<small>Soon</small></button>)}</div>
+        <div className="admin-nav-secondary">{navigation.map((item) => <button key={item.name} type="button" disabled={item.name !== 'Vehicles'} title={item.name === 'Vehicles' ? undefined : 'Coming soon'} onClick={() => { setVehicleMaster(true); setSidebarOpen(false) }}><Icon name={item.icon} />{item.name}{item.name !== 'Vehicles' && <small>Soon</small>}</button>)}</div>
       </nav>
       <div className="admin-sidebar-image" aria-hidden="true" />
     </aside>
@@ -203,6 +206,7 @@ export default function AdminPage({ canChangeStatus }: { canChangeStatus: boolea
       <header className="admin-header"><button className="admin-menu-button" type="button" aria-label="Toggle navigation" aria-expanded={sidebarOpen} aria-controls="admin-navigation" onClick={() => setSidebarOpen(!sidebarOpen)}><Icon name="menu" /></button><h1>Admin Dashboard</h1><div className="admin-profile"><span className="admin-avatar">A</span><span><strong>Admin</strong><small>Administrator</small></span></div></header>
       <header className="admin-mobile-header"><div><strong>♛ ROYAL LIMO</strong><small>ADMIN CONSOLE</small><h1>Dashboard</h1><time>{new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).format(today)}</time></div><button type="button" aria-label="Open menu" aria-expanded={mobileMenu === 'more'} aria-controls="admin-mobile-more" onClick={() => setMobileMenu(mobileMenu === 'more' ? null : 'more')}><Icon name="menu" /></button></header>
       <main className="admin-content">
+        {vehicleMaster ? <VehicleMaster onBack={reset} /> : <>
         {!canChangeStatus && <p className="admin-helper">Booking status changes are unavailable for this session.</p>}
         {actionError && <p className="admin-count-error" role="alert">{actionError}</p>}
         {actionMessage && <p className="admin-action-message" role="status">{actionMessage}</p>}
@@ -225,11 +229,12 @@ export default function AdminPage({ canChangeStatus }: { canChangeStatus: boolea
           {mobileBookings?.length === 0 && <p className="admin-empty">No bookings in this category.</p>}
           {mobileBookings?.map((booking) => <article className="admin-booking-card" key={booking.bookingReference}><div className="admin-card-heading"><button className="admin-booking-link" type="button" onClick={() => showDetails(booking)}>{booking.bookingReference}</button><span className={`admin-status status-${booking.status.toLowerCase()}`}>{statusLabel(booking.status)}</span></div><p className="admin-card-customer"><strong>{booking.customerName}</strong><br />{booking.phone}</p><div className="admin-card-details"><p><Icon name="calendar" /> {formatDate(booking.pickupDateTime)} · {formatTime(booking.pickupDateTime)}</p><p><Icon name="pin" /> <span><strong>Pickup:</strong> {booking.pickup}<br />{booking.via && <><strong>Via:</strong> {booking.via}<br /></>}<strong>Drop-off:</strong> {booking.dropoff}</span></p><p><Icon name="car" /> {booking.vehicleType}</p></div>{actionsForStatus(booking.status).length > 0 && <div className="admin-card-actions">{actionsForStatus(booking.status).map((action) => <button key={action.status} type="button" className={`admin-card-action ${action.color}`} disabled={updating} onClick={() => void updateStatus(booking, action)}>{action.status === 'REJECTED' ? 'Reject' : action.status === 'COMPLETED' ? 'Complete Ride' : action.label}</button>)}</div>}</article>)}
         </section>
-        <div className="admin-bottom"><section className="admin-panel" aria-busy={!summary && !summaryError}><div className="admin-panel-title"><h2><Icon name="calendar" /> Today's Operational Summary</h2></div><div className="admin-summary"><div><Icon name="car" /><span>Today's Bookings<strong>{summary?.bookings ?? '—'}</strong></span></div><div><Icon name="pin" /><span>Today's Pickups<strong>{summary?.pickups ?? '—'}</strong></span></div><div><Icon name="money" /><span>Estimated Revenue<strong>{summary ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(summary.estimatedRevenueDollars) : '—'}</strong></span></div></div><p className="admin-helper">Local day: bookings created; pickups scheduled excluding rejected rides; revenue estimated for confirmed, active and completed pickups.</p>{summaryError && <p className="admin-count-error" role="alert">{summaryError} <button type="button" onClick={() => { setSummaryError(''); setSummaryAttempt((attempt) => attempt + 1) }}>Retry</button></p>}</section></div>
+        <div className="admin-bottom"><section className="admin-panel" aria-busy={!summary && !summaryError}><div className="admin-panel-title"><h2><Icon name="calendar" /> Today's Operational Summary</h2></div><div className="admin-summary"><div><Icon name="car" /><span>Today's Bookings<strong>{summary?.bookings ?? '—'}</strong></span></div><div><Icon name="pin" /><span>Today's Pickups<strong>{summary?.pickups ?? '—'}</strong></span></div><div><Icon name="money" /><span>Today's booking estimates<strong>{summary ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(summary.newBookingEstimatesDollars) : '—'}</strong></span></div><div><Icon name="money" /><span>Today's pickup revenue estimate<strong>{summary ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(summary.estimatedRevenueDollars) : '—'}</strong></span></div></div><p className="admin-helper">Local day: booking estimates include pending, confirmed, active and completed bookings created today, including future pickups. Pickup revenue includes confirmed, active and completed pickups today. Estimates are not payments.</p>{summaryError && <p className="admin-count-error" role="alert">{summaryError} <button type="button" onClick={() => { setSummaryError(''); setSummaryAttempt((attempt) => attempt + 1) }}>Retry</button></p>}</section></div>
+        </>}
       </main>
       <div className="admin-mobile-navigation">
         {mobileMenu === 'rides' && <nav className="admin-mobile-popup" id="admin-mobile-rides" aria-label="Ride categories">{[...statusLinks, { label: 'Completed', status: 'COMPLETED' as const }].map((item) => <button key={item.status} type="button" aria-pressed={mobileStatus === item.status} onClick={() => selectMobileStatus(item.status)}>{item.label}</button>)}</nav>}
-        {mobileMenu === 'more' && <nav className="admin-mobile-popup" id="admin-mobile-more" aria-label="More navigation">{navigation.filter((item) => item.name !== 'Drivers').map((item) => <button key={item.name} type="button" disabled>{item.name} <small>Coming soon</small></button>)}</nav>}
+        {mobileMenu === 'more' && <nav className="admin-mobile-popup" id="admin-mobile-more" aria-label="More navigation">{navigation.filter((item) => item.name !== 'Drivers').map((item) => <button key={item.name} type="button" disabled={item.name !== 'Vehicles'} onClick={() => { setVehicleMaster(true); setMobileMenu(null) }}>{item.name} {item.name !== 'Vehicles' && <small>Coming soon</small>}</button>)}</nav>}
         <nav className="admin-mobile-bottom" aria-label="Mobile navigation"><button type="button" onClick={reset}><Icon name="dashboard" />Dashboard</button><button type="button" aria-expanded={mobileMenu === 'rides'} aria-controls="admin-mobile-rides" onClick={() => setMobileMenu(mobileMenu === 'rides' ? null : 'rides')}><Icon name="car" />Rides</button><button type="button" disabled title="Drivers page coming soon"><Icon name="users" />Drivers</button><button type="button" aria-expanded={mobileMenu === 'more'} aria-controls="admin-mobile-more" onClick={() => setMobileMenu(mobileMenu === 'more' ? null : 'more')}><Icon name="menu" />More</button></nav>
       </div>
     </div>

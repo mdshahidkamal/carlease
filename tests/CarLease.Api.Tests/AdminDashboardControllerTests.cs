@@ -108,7 +108,26 @@ public class AdminDashboardControllerTests
         await db.SaveChangesAsync();
         var result = await CreateController(db, "Development", IPAddress.Loopback).GetOperationalSummary(start, end, CancellationToken.None);
         var summary = Assert.IsType<AdminOperationalSummary>(Assert.IsType<OkObjectResult>(result.Result).Value);
-        Assert.Equal(new AdminOperationalSummary(6, 5, 60.69m), summary);
+        Assert.Equal(new AdminOperationalSummary(6, 5, 60.69m, 220.12m), summary);
+    }
+
+    [Fact]
+    public async Task GetOperationalSummary_ExcludesCancelledNewBookingEstimates()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        var start = new DateTime(2026, 12, 19, 0, 0, 0, DateTimeKind.Utc);
+        var booking = new Booking { Customer = new Customer { CustomerName = "Example", Phone = "555" }, BookingReference = "RLFUTURE", CreatedAtUtc = start, PickupDateTime = start.AddDays(2), Status = BookingStatuses.PendingReview, EstimatedAmountDollars = 20.32m };
+        db.Bookings.Add(booking);
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, "Development", IPAddress.Loopback);
+        var before = Assert.IsType<AdminOperationalSummary>(Assert.IsType<OkObjectResult>((await controller.GetOperationalSummary(start, start.AddDays(1), CancellationToken.None)).Result).Value);
+        Assert.Equal(new AdminOperationalSummary(1, 0, 0m, 20.32m), before);
+        booking.Status = BookingStatuses.UserCancelled;
+        await db.SaveChangesAsync();
+        var after = Assert.IsType<AdminOperationalSummary>(Assert.IsType<OkObjectResult>((await controller.GetOperationalSummary(start, start.AddDays(1), CancellationToken.None)).Result).Value);
+        Assert.Equal(new AdminOperationalSummary(1, 0, 0m, 0m), after);
     }
 
     [Fact]
@@ -120,7 +139,7 @@ public class AdminDashboardControllerTests
         var controller = CreateController(db, "Development", IPAddress.Loopback);
         var start = new DateTimeOffset(2026, 3, 8, 5, 0, 0, TimeSpan.Zero);
         var empty = await controller.GetOperationalSummary(start, start.AddHours(23), CancellationToken.None);
-        Assert.Equal(new AdminOperationalSummary(0, 0, 0m), Assert.IsType<AdminOperationalSummary>(Assert.IsType<OkObjectResult>(empty.Result).Value));
+        Assert.Equal(new AdminOperationalSummary(0, 0, 0m, 0m), Assert.IsType<AdminOperationalSummary>(Assert.IsType<OkObjectResult>(empty.Result).Value));
         Assert.IsType<BadRequestObjectResult>((await controller.GetOperationalSummary(null, start, CancellationToken.None)).Result);
         Assert.IsType<BadRequestObjectResult>((await controller.GetOperationalSummary(start, start, CancellationToken.None)).Result);
         Assert.IsType<BadRequestObjectResult>((await controller.GetOperationalSummary(start, start.AddHours(27), CancellationToken.None)).Result);

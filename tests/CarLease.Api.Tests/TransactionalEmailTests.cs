@@ -53,6 +53,22 @@ public class TransactionalEmailTests
     }
 
     [Fact]
+    public void Template_UsesIndianPickupTimeZoneAcrossDateBoundary()
+    {
+        var snapshot = CreateSnapshot() with
+        {
+            PickupDateTime = new DateTime(2024, 1, 15, 20, 0, 0, DateTimeKind.Utc),
+            PickupTimeZoneId = "Asia/Calcutta"
+        };
+        var rendered = new BookingEmailTemplateService().Render(
+            BookingEmailEventTypes.BookingCreated,
+            JsonSerializer.Serialize(snapshot, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+
+        Assert.Contains("Tuesday, 16 January 2024", rendered.TextBody);
+        Assert.Contains("1:30 AM (UTC+05:30)", rendered.TextBody);
+    }
+
+    [Fact]
     public void Template_EscapesCustomerContentAndOmitsMissingRejectionReason()
     {
         var snapshot = CreateSnapshot() with { CustomerName = "<script>alert(1)</script>", Pickup = "<img src=x>", RejectionReason = null };

@@ -14,13 +14,17 @@ interface Vehicle {
     vehicleName: string
     passengerCapacity: number
     luggageCapacity: number
+    ratePerMile: number | null
+    hasImage: boolean
 }
 
 function isVehicle(value: unknown): value is Vehicle {
     if (!value || typeof value !== 'object') return false
     return 'id' in value && typeof value.id === 'string' && 'vehicleName' in value && typeof value.vehicleName === 'string' &&
         'passengerCapacity' in value && typeof value.passengerCapacity === 'number' && Number.isSafeInteger(value.passengerCapacity) && value.passengerCapacity > 0 &&
-        'luggageCapacity' in value && typeof value.luggageCapacity === 'number' && Number.isSafeInteger(value.luggageCapacity) && value.luggageCapacity >= 0
+        'luggageCapacity' in value && typeof value.luggageCapacity === 'number' && Number.isSafeInteger(value.luggageCapacity) && value.luggageCapacity >= 0 &&
+        'ratePerMile' in value && (value.ratePerMile === null || (typeof value.ratePerMile === 'number' && Number.isFinite(value.ratePerMile) && value.ratePerMile > 0)) &&
+        'hasImage' in value && typeof value.hasImage === 'boolean'
 }
 
 function canAccommodate(vehicle: Vehicle, passengers: number, baggage: number) {
@@ -95,6 +99,10 @@ function BookingForm({ useGoogle, mapsError }: { useGoogle: boolean; mapsError: 
     const prioritizedVehicles = [...eligibleVehicles].sort((a, b) => Number(preferredVehicles.includes(b)) - Number(preferredVehicles.includes(a)))
     const unavailablePreferences = validCounts ? preferredVehicles.filter((vehicle) => !eligibleVehicles.includes(vehicle)) : []
     const selectedVehicle = eligibleVehicles.find((item) => item.id === vehicleId)
+    const currentDistance = distance?.key === routeKey(pickupPlace, dropoffPlace, viaPlace) ? distance.miles : null
+    const estimatedAmount = selectedVehicle?.ratePerMile != null && currentDistance !== null
+        ? Math.round((Math.round(currentDistance * 100) * Math.round(selectedVehicle.ratePerMile * 100)) / 100) / 100
+        : null
     const noPassengerCapacity = validCounts && !vehicles.some((vehicle) => vehicle.passengerCapacity >= passengerCount)
     const LocationInput = useGoogle ? GoogleLocationInput : ManualLocationInput
     const hour24 = (Number(pickupHour) % 12) + (pickupPeriod === 'PM' ? 12 : 0)
@@ -169,6 +177,10 @@ function BookingForm({ useGoogle, mapsError }: { useGoogle: boolean; mapsError: 
             setStatus({ type: 'error', text: 'Please select an available vehicle.' })
             return
         }
+        if (selectedVehicle.ratePerMile === null) {
+            setStatus({ type: 'error', text: 'Pricing is not available for the selected vehicle. Please select another vehicle or contact us.' })
+            return
+        }
         const form = new FormData(formElement)
         const payload = Object.fromEntries(form.entries())
         try {
@@ -238,6 +250,8 @@ function BookingForm({ useGoogle, mapsError }: { useGoogle: boolean; mapsError: 
                 </section>
                 <section><h2><span>2</span>Passengers & preferences</h2><div className="count-grid"><div><label htmlFor="passenger-count">Passenger count *</label><input id="passenger-count" name="passengerCount" type="number" min="1" max="12" value={passengers} onChange={(event) => { const value = event.target.value; setPassengers(value); if (vehicleId && (!value || Number(value) < 1 || Number(value) > 12 || !Number.isInteger(Number(value)) || Number(value) > (selectedVehicle?.passengerCapacity ?? 0))) { setVehicleId(''); setSelectionCleared(true) } }} required />{passengers === '' && <p className="vehicle-capacity">Please enter the passenger count</p>}</div><div><label htmlFor="kids-count">Children</label><input id="kids-count" name="kidsCount" type="number" min="0" max="12" defaultValue="0" /></div><div><label htmlFor="baggage-count">Baggage count *</label><input id="baggage-count" name="baggageCount" type="number" min="0" max="30" value={baggage} onChange={(event) => { const value = event.target.value; setBaggage(value); if (vehicleId && (!value || Number(value) < 0 || Number(value) > 30 || !Number.isInteger(Number(value)) || Number(value) > (selectedVehicle?.luggageCapacity ?? -1))) { setVehicleId(''); setSelectionCleared(true) } }} required />{baggage === '' && <p className="vehicle-capacity">Please enter the baggage count</p>}</div></div><div className="field preference"><label htmlFor="preferences">Preference, if any</label><textarea id="preferences" name="preferences" value={preferences} onChange={(event) => setPreferences(event.target.value)} maxLength={1500} placeholder="Child seat, extra luggage, preferred vehicle or other requests..." /><p className="vehicle-capacity">Mention a vehicle's full name to prioritize it when available.</p></div></section>
                 <section><h2><span>3</span>Select your vehicle</h2><div className="field"><label htmlFor="vehicle">Vehicle *</label><select id="vehicle" value={selectedVehicle?.id ?? ''} onChange={(event) => { setVehicleId(event.target.value); setSelectionCleared(false) }} required disabled={vehiclesLoading || !validCounts || eligibleVehicles.length === 0}><option value="">{vehiclesLoading ? 'Loading vehicles…' : !validCounts ? 'Select passenger and baggage count' : eligibleVehicles.length === 0 ? 'No vehicle available' : 'Select a vehicle'}</option>{prioritizedVehicles.map((item) => <option key={item.id} value={item.id}>{item.vehicleName}{preferredVehicles.includes(item) ? ' (preferred)' : ''}</option>)}</select>{selectedVehicle && <p className="vehicle-capacity">Maximum {selectedVehicle.passengerCapacity} passengers · {selectedVehicle.luggageCapacity} bags</p>}{selectionCleared && <p className="map-search-error" role="alert">Please select another available vehicle</p>}{validCounts && !vehiclesLoading && !vehicleError && eligibleVehicles.length === 0 && <p className="map-search-error" role="alert">No vehicle available for the selected passenger and baggage requirements. {noPassengerCapacity ? 'No vehicle available for the selected passenger count' : 'No vehicle available for the selected baggage count'}</p>}{unavailablePreferences.length > 0 && <p className="map-search-error" role="status">Preferred vehicle {unavailablePreferences.map((item) => item.vehicleName).join(', ')} cannot accommodate the selected passengers or baggage.</p>}{vehicleError && <p className="map-search-error" role="alert">{vehicleError}</p>}</div></section>
+                {selectedVehicle?.hasImage && <img src={`${authApiBaseUrl}/api/vehicles/${encodeURIComponent(selectedVehicle.id)}/image`} alt={selectedVehicle.vehicleName} style={{ maxWidth: '100%', maxHeight: '240px', objectFit: 'contain' }} />}
+                {selectedVehicle && <p className="vehicle-capacity" role="status">{selectedVehicle.ratePerMile === null ? 'Pricing is unavailable for this vehicle. Please select another vehicle or contact us.' : estimatedAmount === null ? 'Estimated amount will appear when the driving distance is available.' : <>Estimated amount: <strong>{estimatedAmount.toLocaleString('en-US', { style: 'currency', currency: 'USD' })}</strong> ({selectedVehicle.ratePerMile.toLocaleString('en-US', { style: 'currency', currency: 'USD' })} per mile)</>}</p>}
                 <p className="booking-customer-note">Booking for {customer?.name} · {customer?.email}</p>
                 <div className="submit"><button type="submit" disabled={vehiclesLoading || vehicles.length === 0}>Book My Cab →</button><p>Submitting creates a booking request. Confirmation is provided by Royal Limo Service.</p></div>
                 {status.type !== 'idle' && <div className={`notice ${status.type}`}>{status.text}</div>}

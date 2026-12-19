@@ -33,7 +33,8 @@ public class AdminBookingStatusTests
         await db.SaveChangesAsync();
         var request = new UpdateAdminBookingStatus(initial, next)
         {
-            RejectionReason = next == "REJECTED" ? "Vehicle unavailable" : null
+            RejectionReason = next == "REJECTED" ? "Vehicle unavailable" : null,
+            Payment = next == "COMPLETED" ? new ConfirmedPayment(42.50m, "CASH") : null
         };
         var result = await Controller(db, "Staging", notificationsEnabled: true)
             .UpdateStatus("RLTEST", request, CancellationToken.None);
@@ -60,6 +61,17 @@ public class AdminBookingStatusTests
         }, notifications[0].EventType);
         if (next == "REJECTED")
             Assert.Contains("Vehicle unavailable", new BookingEmailTemplateService().Render(notifications[0].EventType, notifications[0].Payload).TextBody);
+        var receipts = await db.PaymentReceipts.ToListAsync();
+        if (next == "COMPLETED")
+        {
+            var receipt = Assert.Single(receipts);
+            Assert.Equal(42.50m, receipt.PaidAmountDollars);
+            Assert.Equal("CASH", receipt.PaymentMethod);
+            Assert.Equal(booking.Id, receipt.BookingId);
+            Assert.Contains("$42.50", receipt.ImageSvg);
+            Assert.Contains("RLTEST", receipt.ImageSvg);
+        }
+        else Assert.Empty(receipts);
     }
 
     [Fact]
@@ -73,13 +85,82 @@ public class AdminBookingStatusTests
         var controller = Controller(db);
         var before = await controller.GetBookings(CancellationToken.None);
         Assert.Single(Assert.IsType<List<AdminBooking>>(Assert.IsType<OkObjectResult>(before.Result).Value));
-        Assert.IsType<NoContentResult>(await controller.UpdateStatus("RLTEST", new("ACTIVE", "COMPLETED"), CancellationToken.None));
+        Assert.IsType<NoContentResult>(await controller.UpdateStatus("RLTEST", new("ACTIVE", "COMPLETED") { Payment = new ConfirmedPayment(12m, "ZELLE") }, CancellationToken.None));
         var after = await controller.GetBookings(CancellationToken.None);
         Assert.Empty(Assert.IsType<List<AdminBooking>>(Assert.IsType<OkObjectResult>(after.Result).Value));
         var completed = await controller.GetCompletedBookings(CancellationToken.None);
         Assert.Equal("RLTEST", Assert.Single(Assert.IsType<List<AdminBooking>>(Assert.IsType<OkObjectResult>(completed.Result).Value)).BookingReference);
         db.ChangeTracker.Clear();
         Assert.Equal("COMPLETED", (await db.Bookings.SingleAsync()).Status);
+    }
+
+    [Theory]
+    [InlineData(0, "CASH")]
+    [InlineData(-1, "CASH")]
+    [InlineData(1.001, "CASH")]
+    [InlineData(10, "OTHER")]
+    public async Task UpdateStatus_RejectsInvalidPayment(decimal amount, string method)
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        db.Bookings.Add(new Booking { BookingReference = "RLTEST", Status = "ACTIVE", Customer = new Customer { CustomerName = "Example", Phone = "555" } });
+        await db.SaveChangesAsync();
+        var controller = Controller(db);
+        Assert.IsType<BadRequestObjectResult>(await controller.UpdateStatus("RLTEST", new("ACTIVE", "COMPLETED") { Payment = new(amount, method) }, CancellationToken.None));
+        Assert.IsType<BadRequestObjectResult>(await controller.UpdateStatus("RLTEST", new("ACTIVE", "COMPLETED"), CancellationToken.None));
+        Assert.Equal("ACTIVE", (await db.Bookings.SingleAsync()).Status);
+        Assert.Empty(await db.PaymentReceipts.ToListAsync());
+    }
+
+    [Fact]
+    public async Task UpdateStatus_ReceiptIsEscapedAndNotDuplicatedOnRetry()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        var customer = new Customer { CustomerName = "Example & <Guest>", Phone = "555" };
+        db.Bookings.Add(new Booking { BookingReference = "RLTEST", Status = "ACTIVE", Pickup = "A & B", Dropoff = "<C>", Customer = customer });
+        await db.SaveChangesAsync();
+        var controller = Controller(db);
+        var request = new UpdateAdminBookingStatus("ACTIVE", "COMPLETED") { Payment = new(25m, "CASH") };
+        Assert.IsType<NoContentResult>(await controller.UpdateStatus("RLTEST", request, CancellationToken.None));
+        Assert.IsType<ConflictObjectResult>(await controller.UpdateStatus("RLTEST", request, CancellationToken.None));
+        var image = Assert.Single(await db.PaymentReceipts.ToListAsync()).ImageSvg;
+        var document = System.Xml.Linq.XDocument.Parse(image);
+        Assert.Contains("Example & <Guest>", document.Root!.Value);
+        Assert.Contains("A & B", document.Root.Value);
+        customer.CustomerName = "Changed";
+        await db.SaveChangesAsync();
+        Assert.Equal(image, (await db.PaymentReceipts.SingleAsync()).ImageSvg);
+    }
+
+    [Fact]
+    public void ReceiptImage_PreservesUnicodeAcrossWrappedLines()
+    {
+        var name = new string('A', 37) + "\ud83d\ude80" + " & Guest";
+        var booking = new Booking { Customer = new Customer { CustomerName = name } };
+        var image = PaymentReceiptImage.Create(booking, Guid.NewGuid(), 1m, "CASH", DateTime.UtcNow);
+        var document = System.Xml.Linq.XDocument.Parse(image);
+        Assert.Contains("\ud83d\ude80", document.Root!.Value);
+        Assert.Contains("& Guest", document.Root.Value);
+    }
+
+    [Fact]
+    public async Task UpdateStatus_ReceiptFailureRollsBackCompletion()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        db.Bookings.Add(new Booking { BookingReference = "RLTEST", Status = "ACTIVE", Customer = new Customer { CustomerName = "Example", Phone = "555" } });
+        await db.SaveChangesAsync();
+        var controller = Controller(db);
+        await db.Database.ExecuteSqlRawAsync("CREATE TRIGGER reject_receipt BEFORE INSERT ON \"PaymentReceipts\" BEGIN SELECT RAISE(FAIL, 'receipt failed'); END;");
+        await Assert.ThrowsAsync<DbUpdateException>(() => controller.UpdateStatus("RLTEST", new("ACTIVE", "COMPLETED") { Payment = new(25m, "CASH") }, CancellationToken.None));
+        db.ChangeTracker.Clear();
+        Assert.Equal("ACTIVE", (await db.Bookings.SingleAsync()).Status);
+        Assert.Empty(await db.PaymentReceipts.ToListAsync());
+        Assert.Empty(await db.BookingStatusHistories.ToListAsync());
     }
 
     [Theory]

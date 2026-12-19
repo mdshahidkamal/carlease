@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { authApiBaseUrl } from '../auth/api'
 import BookingDetailsDialog from './BookingDetailsDialog'
+import CustomerReceipts from './CustomerReceipts'
 import { customerBookingStatus } from './bookingStatus'
 
 interface BookingSummary {
@@ -48,6 +49,7 @@ export default function CustomerBookings() {
       </tr>)}</tbody>
     </table></div>
     </section>}
+    <CustomerReceipts />
     {selectedReference && <BookingDetailsDialog key={selectedReference} reference={selectedReference} onClose={() => setSelectedReference(null)} onCancelled={(reference) => {
       setState((current) => current.type === 'loaded' ? { ...current, bookings: current.bookings.filter((item) => item.bookingReference !== reference) } : current)
       setAttempt((value) => value + 1)

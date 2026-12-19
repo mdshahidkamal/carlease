@@ -179,10 +179,68 @@ public class AdminDashboardControllerTests
         Assert.Equal(2, pending.PassengerCount);
         Assert.Equal(1, pending.BaggageCount);
         Assert.Equal("Child seat", pending.Preferences);
+        var completedBooking = await db.Bookings.SingleAsync(booking => booking.BookingReference == "RLE");
+        db.BookingStatusHistories.Add(new BookingStatusHistory { BookingId = completedBooking.Id, PreviousStatus = "ACTIVE", NewStatus = "COMPLETED", Reason = "ADMIN_STATUS_CHANGE", ChangedBy = "ADMIN:test", ChangedAtUtc = DateTime.UtcNow.AddMinutes(-1) });
+        await db.SaveChangesAsync();
         var completed = await CreateController(db, "Development", IPAddress.Loopback).GetCompletedBookings(CancellationToken.None);
         var completedBookings = Assert.IsType<List<AdminBooking>>(Assert.IsType<OkObjectResult>(completed.Result).Value);
         Assert.Equal("RLE", Assert.Single(completedBookings).BookingReference);
         Assert.All(completedBookings, booking => Assert.Equal("COMPLETED", booking.Status));
+    }
+
+    [Fact]
+    public async Task GetCompletedBookings_UsesLatestCompletionTimeAndTrailingWeek()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        var now = DateTime.UtcNow;
+        var customer = new Customer { CustomerName = "Example", Phone = "555" };
+        var newest = new Booking { Customer = customer, BookingReference = "RLNEW", Status = "COMPLETED", PickupDateTime = now.AddDays(-30) };
+        var older = new Booking { Customer = customer, BookingReference = "RLOLD", Status = "COMPLETED", PickupDateTime = now };
+        var expired = new Booking { Customer = customer, BookingReference = "RLEXPIRED", Status = "COMPLETED" };
+        var noHistory = new Booking { Customer = customer, BookingReference = "RLUNKNOWN", Status = "COMPLETED" };
+        var notCompleted = new Booking { Customer = customer, BookingReference = "RLACTIVE", Status = "ACTIVE" };
+        var future = new Booking { Customer = customer, BookingReference = "RLFUTURE", Status = "COMPLETED" };
+        db.Bookings.AddRange(newest, older, expired, noHistory, notCompleted, future);
+        await db.SaveChangesAsync();
+        BookingStatusHistory Completion(Booking booking, DateTime at) => new() { BookingId = booking.Id, PreviousStatus = "ACTIVE", NewStatus = "COMPLETED", Reason = "TEST", ChangedBy = "ADMIN:test", ChangedAtUtc = at };
+        db.BookingStatusHistories.AddRange(Completion(newest, now.AddDays(-5)), Completion(newest, now.AddMinutes(-1)),
+            Completion(older, now.AddDays(-6).AddHours(-23)), Completion(expired, now.AddDays(-7).AddMinutes(-1)),
+            Completion(notCompleted, now.AddMinutes(-1)), Completion(future, now.AddMinutes(-2)), Completion(future, now.AddDays(1)));
+        await db.SaveChangesAsync();
+
+        var result = await CreateController(db, "Development", IPAddress.Loopback).GetCompletedBookings(CancellationToken.None);
+        var bookings = Assert.IsType<List<AdminBooking>>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(new[] { "RLNEW", "RLOLD" }, bookings.Select(booking => booking.BookingReference));
+        Assert.Equal(now.AddMinutes(-1), bookings[0].CompletedAtUtc);
+        Assert.Equal(now.AddDays(-6).AddHours(-23), bookings[1].CompletedAtUtc);
+    }
+
+    [DisposablePostgresFact]
+    public async Task GetCompletedBookings_WorksOnPostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("CARLEASE_TEST_COMPLETED_POSTGRES")!;
+        var connection = new Npgsql.NpgsqlConnectionStringBuilder(connectionString);
+        if (connection.Host is not ("localhost" or "127.0.0.1") || connection.Database is null || !connection.Database.StartsWith("carlease_completed_test_", StringComparison.Ordinal))
+            throw new InvalidOperationException("Completed ride tests require an isolated local carlease_completed_test_ database.");
+        await using var db = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>().UseNpgsql(connectionString).Options);
+        Assert.True(await db.Database.EnsureCreatedAsync());
+        var now = DateTime.UtcNow;
+        var customer = new Customer { CustomerName = "Example", Phone = "555" };
+        var recent = new Booking { Customer = customer, BookingReference = "RLRECENT", Status = "COMPLETED", PickupDateTime = now.AddDays(-30) };
+        var older = new Booking { Customer = customer, BookingReference = "RLOLD", Status = "COMPLETED", PickupDateTime = now };
+        var expired = new Booking { Customer = customer, BookingReference = "RLEXPIRED", Status = "COMPLETED", PickupDateTime = now };
+        db.Bookings.AddRange(recent, older, expired);
+        db.BookingStatusHistories.AddRange(
+            new BookingStatusHistory { Booking = recent, PreviousStatus = "ACTIVE", NewStatus = "COMPLETED", Reason = "TEST", ChangedBy = "ADMIN:test", ChangedAtUtc = now.AddMinutes(-1) },
+            new BookingStatusHistory { Booking = older, PreviousStatus = "ACTIVE", NewStatus = "COMPLETED", Reason = "TEST", ChangedBy = "ADMIN:test", ChangedAtUtc = now.AddDays(-6) },
+            new BookingStatusHistory { Booking = expired, PreviousStatus = "ACTIVE", NewStatus = "COMPLETED", Reason = "TEST", ChangedBy = "ADMIN:test", ChangedAtUtc = now.AddDays(-8) });
+        await db.SaveChangesAsync();
+        var result = await CreateController(db, "Development", IPAddress.Loopback).GetCompletedBookings(CancellationToken.None);
+        var bookings = Assert.IsType<List<AdminBooking>>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(new[] { "RLRECENT", "RLOLD" }, bookings.Select(booking => booking.BookingReference));
+        Assert.All(bookings, booking => Assert.NotNull(booking.CompletedAtUtc));
     }
 
     [Fact]
@@ -251,6 +309,15 @@ public class AdminDashboardControllerTests
         http.Connection.RemoteIpAddress = address;
         controller.ControllerContext = new ControllerContext { HttpContext = http };
         return controller;
+    }
+
+    private sealed class DisposablePostgresFactAttribute : FactAttribute
+    {
+        public DisposablePostgresFactAttribute()
+        {
+            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CARLEASE_TEST_COMPLETED_POSTGRES")))
+                Skip = "Set CARLEASE_TEST_COMPLETED_POSTGRES to an empty isolated local carlease_completed_test_ database.";
+        }
     }
 
     private sealed class TestEnvironment : IWebHostEnvironment

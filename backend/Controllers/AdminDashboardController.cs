@@ -69,18 +69,37 @@ public class AdminDashboardController(ApplicationDbContext db, AdminAccountServi
 
     [HttpGet("bookings")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-    public Task<ActionResult<List<AdminBooking>>> GetBookings(CancellationToken cancellationToken) => ListBookings(false, cancellationToken);
+    public Task<ActionResult<List<AdminBooking>>> GetBookings(CancellationToken cancellationToken) => ListBookings(cancellationToken);
 
     [HttpGet("completed-bookings")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-    public Task<ActionResult<List<AdminBooking>>> GetCompletedBookings(CancellationToken cancellationToken) => ListBookings(true, cancellationToken);
+    public async Task<ActionResult<List<AdminBooking>>> GetCompletedBookings(CancellationToken cancellationToken)
+    {
+        if (!AdminAccess.IsAvailable(environment, HttpContext)) return NotFound();
 
-    private async Task<ActionResult<List<AdminBooking>>> ListBookings(bool completed, CancellationToken cancellationToken)
+        var now = DateTime.UtcNow;
+        var start = now.AddDays(-7);
+        var completionTimes = db.BookingStatusHistories.AsNoTracking()
+            .Where(history => history.NewStatus == "COMPLETED")
+            .GroupBy(history => history.BookingId)
+            .Select(group => new { BookingId = group.Key, CompletedAtUtc = group.Max(history => history.ChangedAtUtc) });
+        var bookings = await (from booking in db.Bookings.AsNoTracking()
+            join completion in completionTimes on booking.Id equals completion.BookingId
+            where booking.Status == "COMPLETED" && completion.CompletedAtUtc >= start && completion.CompletedAtUtc <= now
+            orderby completion.CompletedAtUtc descending, booking.BookingReference
+            select new AdminBooking(booking.BookingReference, booking.Customer.CustomerName,
+                booking.Customer.Phone, booking.PickupDateTime, booking.Pickup, booking.Via, booking.Dropoff,
+                booking.VehicleType, booking.Status, booking.PassengerCount, booking.BaggageCount, booking.Preferences)
+                { CompletedAtUtc = completion.CompletedAtUtc }).ToListAsync(cancellationToken);
+        return Ok(bookings);
+    }
+
+    private async Task<ActionResult<List<AdminBooking>>> ListBookings(CancellationToken cancellationToken)
     {
         if (!AdminAccess.IsAvailable(environment, HttpContext)) return NotFound();
 
         var bookings = await db.Bookings.AsNoTracking()
-            .Where(booking => completed ? booking.Status == "COMPLETED" : booking.Status != "COMPLETED")
+            .Where(booking => booking.Status != "COMPLETED")
             .OrderBy(booking => booking.Status == "PENDING_REVIEW" ? 0 : booking.Status == "CONFIRMED" ? 1 : booking.Status == "ACTIVE" ? 2 : 3)
             .ThenByDescending(booking => booking.PickupDateTime)
             .ThenBy(booking => booking.BookingReference)
@@ -128,6 +147,13 @@ public class AdminDashboardController(ApplicationDbContext db, AdminAccountServi
             _ => false
         };
         if (!allowed) return BadRequest(new { message = "This booking status transition is not allowed." });
+        if (request.Status == "COMPLETED" && (request.Payment is null ||
+            request.Payment.AmountDollars <= 0 || request.Payment.AmountDollars > 9999999999.99m ||
+            decimal.Round(request.Payment.AmountDollars, 2) != request.Payment.AmountDollars ||
+            request.Payment.Method is not ("CASH" or "ZELLE" or "CREDIT_CARD")))
+            return BadRequest(new { message = "Confirm the amount received and payment method before completing the ride." });
+        if (request.Status != "COMPLETED" && request.Payment is not null)
+            return BadRequest(new { message = "Payment confirmation is only accepted when completing a ride." });
 
         var bookingId = await db.Bookings.AsNoTracking().Where(booking => booking.BookingReference == bookingReference)
             .Select(booking => (Guid?)booking.Id).SingleOrDefaultAsync(cancellationToken);
@@ -140,6 +166,19 @@ public class AdminDashboardController(ApplicationDbContext db, AdminAccountServi
         if (updated != 1) return Conflict(new { message = "The booking status has changed. Refresh and try again." });
         var booking = await db.Bookings.AsNoTracking().Include(item => item.Customer)
             .SingleAsync(item => item.Id == bookingId.Value, cancellationToken);
+        if (request.Payment is { } payment)
+        {
+            var receipt = new PaymentReceipt
+            {
+                BookingId = booking.Id,
+                PaidAmountDollars = payment.AmountDollars,
+                PaymentMethod = payment.Method,
+                IssuedAtUtc = DateTime.UtcNow,
+                IssuedByAdminId = session.AdminLoginId
+            };
+            receipt.ImageSvg = PaymentReceiptImage.Create(booking, receipt.Id, receipt.PaidAmountDollars, receipt.PaymentMethod, receipt.IssuedAtUtc);
+            db.PaymentReceipts.Add(receipt);
+        }
         db.BookingStatusHistories.Add(new BookingStatusHistory
         {
             BookingId = bookingId.Value,
@@ -162,11 +201,16 @@ public class AdminDashboardController(ApplicationDbContext db, AdminAccountServi
 public record AdminBookingCounts(int PendingReview, int Confirmed, int Active);
 public record AdminOperationalSummary(int Bookings, int Pickups, decimal EstimatedRevenueDollars, decimal NewBookingEstimatesDollars);
 public record AdminBooking(string BookingReference, string CustomerName, string Phone, DateTime PickupDateTime,
-    string Pickup, string? Via, string Dropoff, string VehicleType, string Status, int PassengerCount, int BaggageCount, string? Preferences);
+    string Pickup, string? Via, string Dropoff, string VehicleType, string Status, int PassengerCount, int BaggageCount, string? Preferences)
+{
+    public DateTime? CompletedAtUtc { get; init; }
+}
 public record FailedEmailNotification(Guid Id, string BookingReference, string EventType, string MaskedRecipient,
     int AttemptCount, string? LastError, DateTime CreatedAtUtc);
 public record UpdateAdminBookingStatus(string ExpectedStatus, string Status)
 {
     [StringLength(1000)]
     public string? RejectionReason { get; init; }
+    public ConfirmedPayment? Payment { get; init; }
 }
+public record ConfirmedPayment(decimal AmountDollars, string Method);

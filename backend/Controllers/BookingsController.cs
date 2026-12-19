@@ -35,6 +35,33 @@ public class BookingsController(ApplicationDbContext db, BookingEmailNotificatio
         return Ok(bookings);
     }
 
+    [HttpGet("receipts")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> GetMyReceipts(CancellationToken cancellationToken)
+    {
+        var session = await FindSessionAsync(cancellationToken);
+        if (session is null) return Unauthorized(new { message = "Please sign in to view your receipts." });
+        var receipts = await db.PaymentReceipts.AsNoTracking()
+            .Where(x => x.Booking.CustomerId == session.CustomerId)
+            .OrderByDescending(x => x.IssuedAtUtc)
+            .Select(x => new { x.Booking.BookingReference, x.IssuedAtUtc })
+            .ToListAsync(cancellationToken);
+        return Ok(receipts);
+    }
+
+    [HttpGet("{bookingReference}/receipt")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> GetMyReceipt(string bookingReference, CancellationToken cancellationToken)
+    {
+        var session = await FindSessionAsync(cancellationToken);
+        if (session is null) return Unauthorized(new { message = "Please sign in to view your receipt." });
+        var image = await db.PaymentReceipts.AsNoTracking()
+            .Where(x => x.Booking.CustomerId == session.CustomerId && x.Booking.BookingReference == bookingReference)
+            .Select(x => x.ImageSvg).SingleOrDefaultAsync(cancellationToken);
+        if (image is null) return NotFound(new { message = "Receipt not found." });
+        return File(System.Text.Encoding.UTF8.GetBytes(image), "image/svg+xml", $"receipt-{bookingReference}.svg");
+    }
+
     [HttpGet("{bookingReference}")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<ActionResult<CustomerBookingDetails>> GetMyBooking(string bookingReference, CancellationToken cancellationToken)

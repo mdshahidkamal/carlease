@@ -7,7 +7,7 @@ type Status = 'PENDING_REVIEW' | 'CONFIRMED' | 'ACTIVE' | 'REJECTED' | 'COMPLETE
 type CountStatus = 'PENDING_REVIEW' | 'CONFIRMED' | 'ACTIVE'
 type BookingCounts = Record<CountStatus, number>
 type OperationalSummary = { bookings: number; pickups: number; estimatedRevenueDollars: number; newBookingEstimatesDollars: number }
-type Booking = { bookingReference: string; customerName: string; phone: string; pickupDateTime: string; pickup: string; via: string | null; dropoff: string; vehicleType: string; status: string; passengerCount: number; baggageCount: number; preferences: string | null }
+type Booking = { bookingReference: string; customerName: string; phone: string; pickupDateTime: string; completedAtUtc: string | null; pickup: string; via: string | null; dropoff: string; vehicleType: string; status: string; passengerCount: number; baggageCount: number; preferences: string | null }
 type BookingAction = { status: 'CONFIRMED' | 'REJECTED' | 'ACTIVE' | 'COMPLETED'; label: string; icon: IconName; color: string }
 type IconName = 'menu' | 'dashboard' | 'car' | 'chart' | 'user' | 'users' | 'clock' | 'settings' | 'calendar' | 'checkCalendar' | 'play' | 'pin' | 'money' | 'search' | 'reset' | 'eye' | 'close' | 'check' | 'layers' | 'chevron'
 
@@ -32,13 +32,14 @@ function isBooking(value: unknown): value is Booking {
   return 'bookingReference' in value && typeof value.bookingReference === 'string' &&
     'customerName' in value && typeof value.customerName === 'string' && 'phone' in value && typeof value.phone === 'string' &&
     'pickupDateTime' in value && typeof value.pickupDateTime === 'string' && !Number.isNaN(Date.parse(value.pickupDateTime)) &&
+    'completedAtUtc' in value && (value.completedAtUtc === null || (typeof value.completedAtUtc === 'string' && !Number.isNaN(Date.parse(value.completedAtUtc)))) &&
     'pickup' in value && typeof value.pickup === 'string' && 'via' in value && (typeof value.via === 'string' || value.via === null) && 'dropoff' in value && typeof value.dropoff === 'string' &&
     'vehicleType' in value && typeof value.vehicleType === 'string' && 'status' in value && typeof value.status === 'string' &&
     'passengerCount' in value && typeof value.passengerCount === 'number' && 'baggageCount' in value && typeof value.baggageCount === 'number' &&
     'preferences' in value && (typeof value.preferences === 'string' || value.preferences === null)
 }
 const statusLinks: { label: string; status: Status | 'ALL' }[] = [
-  { label: 'All Bookings', status: 'ALL' }, { label: 'Pending Review', status: 'PENDING_REVIEW' }, { label: 'Confirmed', status: 'CONFIRMED' }, { label: 'Active', status: 'ACTIVE' }, { label: 'Rejected', status: 'REJECTED' },
+  { label: 'All Bookings', status: 'ALL' }, { label: 'Pending Review', status: 'PENDING_REVIEW' }, { label: 'Confirmed', status: 'CONFIRMED' }, { label: 'Active', status: 'ACTIVE' }, { label: 'Rejected', status: 'REJECTED' }, { label: 'Completed Rides', status: 'COMPLETED' },
 ]
 
 export default function AdminPage({ canChangeStatus }: { canChangeStatus: boolean }) {
@@ -139,31 +140,49 @@ export default function AdminPage({ canChangeStatus }: { canChangeStatus: boolea
   }, [bookingAttempt])
 
   useEffect(() => {
-    if (mobileStatus !== 'COMPLETED') return
+    if (status !== 'COMPLETED') return
     const controller = new AbortController()
     void fetch(`${authApiBaseUrl}/api/admin/dashboard/completed-bookings`, { credentials: 'include', cache: 'no-store', signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw adminError(response, 'Could not load completed bookings')
         const data: unknown = await response.json()
-        if (!Array.isArray(data) || !data.every(isBooking) || data.some((booking) => booking.status !== 'COMPLETED')) throw new Error('The server returned invalid completed booking data.')
+        if (!Array.isArray(data) || !data.every(isBooking) || data.some((booking) => booking.status !== 'COMPLETED' || booking.completedAtUtc === null)) throw new Error('The server returned invalid completed booking data.')
         if (!controller.signal.aborted) setCompletedBookings(data)
       })
       .catch((error: unknown) => {
         if (!controller.signal.aborted) setCompletedError(error instanceof Error ? error.message : 'Could not load completed bookings.')
       })
     return () => controller.abort()
-  }, [mobileStatus, completedAttempt])
+  }, [status, completedAttempt])
 
-  const bookings = (allBookings ?? []).filter((booking) => (status === 'ALL' || booking.status === status || (status === 'REJECTED' && booking.status === 'AUTO_REJECTED')) && (!filters.search || `${booking.bookingReference} ${booking.customerName} ${booking.phone}`.toLowerCase().includes(filters.search.toLowerCase())) && (!filters.fromDate || localDate(booking.pickupDateTime) >= filters.fromDate) && (!filters.toDate || localDate(booking.pickupDateTime) <= filters.toDate) && (!filters.vehicle || booking.vehicleType === filters.vehicle))
-  const vehicles = [...new Set((allBookings ?? []).map((booking) => booking.vehicleType).filter(Boolean))].sort()
+  const listedBookings = status === 'COMPLETED' ? completedBookings : allBookings
+  const listedError = status === 'COMPLETED' ? completedError : bookingError
+  const bookings = (listedBookings ?? []).filter((booking) => (status === 'ALL' || booking.status === status || (status === 'REJECTED' && booking.status === 'AUTO_REJECTED')) && (!filters.search || `${booking.bookingReference} ${booking.customerName} ${booking.phone}`.toLowerCase().includes(filters.search.toLowerCase())) && (!filters.fromDate || localDate(booking.pickupDateTime) >= filters.fromDate) && (!filters.toDate || localDate(booking.pickupDateTime) <= filters.toDate) && (!filters.vehicle || booking.vehicleType === filters.vehicle))
+  const vehicles = [...new Set((listedBookings ?? []).map((booking) => booking.vehicleType).filter(Boolean))].sort()
   const mobileBookings = mobileStatus === 'COMPLETED' ? completedBookings : allBookings?.filter((booking) => mobileStatus === 'ALL' || booking.status === mobileStatus || (mobileStatus === 'REJECTED' && booking.status === 'AUTO_REJECTED')) ?? null
   function clearFilters() { setSearch(''); setFromDate(''); setToDate(''); setVehicle(''); setFilters({ search: '', fromDate: '', toDate: '', vehicle: '' }) }
   function reset() { setVehicleMaster(false); clearFilters(); setStatus('ALL'); setMobileStatus('ALL'); setMobileMenu(null); setSidebarOpen(false) }
-  function selectStatus(next: Status | 'ALL') { setVehicleMaster(false); clearFilters(); setStatus(next); setMobileStatus(next); setMobileMenu(null); setSidebarOpen(false) }
-  function selectMobileStatus(next: Status | 'ALL') { setVehicleMaster(false); clearFilters(); setMobileStatus(next); setCompletedBookings(null); setCompletedError(''); if (next === 'COMPLETED' && mobileStatus === next) setCompletedAttempt((attempt) => attempt + 1); setMobileMenu(null) }
+  function selectStatus(next: Status | 'ALL') { setVehicleMaster(false); clearFilters(); setStatus(next); setMobileStatus(next); setMobileMenu(null); setSidebarOpen(false); if (next === 'COMPLETED') { setCompletedBookings(null); setCompletedError(''); setCompletedAttempt((attempt) => attempt + 1) } }
+  function selectMobileStatus(next: Status | 'ALL') { selectStatus(next) }
   function showDetails(booking: Booking) { setSelected(booking); dialog.current?.showModal() }
   async function updateStatus(booking: Booking, action: BookingAction) {
-    if (actionInFlight.current || !window.confirm(`${action.label} booking ${booking.bookingReference}? This changes its status in the database.`)) return
+    if (actionInFlight.current) return
+    let payment: { amountDollars: number; method: string } | undefined
+    if (action.status === 'COMPLETED') {
+      const amount = window.prompt('Enter the amount actually received in USD. Do not enter an estimate.')
+      if (amount === null) return
+      if (!/^(?:0|[1-9]\d{0,9})(?:\.\d{1,2})?$/.test(amount.trim()) || Number(amount) <= 0 || Number(amount) > 9999999999.99) {
+        setActionError('Enter a valid amount received, with at most two decimal places.')
+        return
+      }
+      const method = window.prompt('Enter the payment method received: Cash, Zelle, or Credit Card.')
+      if (method === null) return
+      const methods: Record<string, string> = { cash: 'CASH', zelle: 'ZELLE', 'credit card': 'CREDIT_CARD' }
+      const selectedMethod = methods[method.trim().toLowerCase()]
+      if (!selectedMethod) { setActionError('Enter Cash, Zelle, or Credit Card as the payment method.'); return }
+      payment = { amountDollars: Number(amount), method: selectedMethod }
+      if (!window.confirm(`Confirm that $${payment.amountDollars.toFixed(2)} was received by ${method.trim()} for booking ${booking.bookingReference}. This will complete the ride and issue a payment receipt.`)) return
+    } else if (!window.confirm(`${action.label} booking ${booking.bookingReference}? This changes its status in the database.`)) return
     actionInFlight.current = true
     setUpdating(true)
     setActionError('')
@@ -171,7 +190,7 @@ export default function AdminPage({ canChangeStatus }: { canChangeStatus: boolea
     try {
       const response = await fetch(`${authApiBaseUrl}/api/admin/dashboard/bookings/${encodeURIComponent(booking.bookingReference)}/status`, {
         method: 'PUT', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-Admin-Request': 'booking-status' },
-        body: JSON.stringify({ expectedStatus: booking.status, status: action.status }),
+        body: JSON.stringify({ expectedStatus: booking.status, status: action.status, payment }),
       })
       if (!response.ok) {
         if (response.status === 409) throw new Error('The booking status changed elsewhere. The grid has been refreshed.')
@@ -212,28 +231,31 @@ export default function AdminPage({ canChangeStatus }: { canChangeStatus: boolea
         {actionMessage && <p className="admin-action-message" role="status">{actionMessage}</p>}
         {countError && <p className="admin-count-error" role="alert">{countError} <button type="button" onClick={() => { setCountError(''); setCountAttempt((attempt) => attempt + 1) }}>Retry</button></p>}
         <section className="admin-stats" aria-label="Booking status overview" aria-busy={!counts && !countError}>{([{ status: 'PENDING_REVIEW', icon: 'calendar', description: 'Awaiting admin decision', color: 'pending' }, { status: 'CONFIRMED', icon: 'checkCalendar', description: 'Ready for activation', color: 'confirmed' }, { status: 'ACTIVE', icon: 'play', description: 'Rides currently in progress', color: 'active' }] as const).map((item) => <button key={item.status} type="button" className={`admin-stat ${item.color}`} onClick={() => selectStatus(item.status)} aria-label={`${statusLabel(item.status)}: ${counts ? counts[item.status] : countError ? 'unavailable' : 'loading'}. Filter bookings.`}><span className="admin-stat-icon"><Icon name={item.icon} /></span><span className="admin-stat-text"><strong>{statusLabel(item.status)}</strong><b>{counts?.[item.status] ?? '—'}</b><span>{item.description}</span></span><Icon name="chevron" /></button>)}</section>
-        <section className="admin-panel admin-bookings"><h2><Icon name="car" /> {status === 'ALL' ? 'All Bookings' : `${statusLabel(status)} Bookings`}</h2><form className="admin-filters" onSubmit={(event) => { event.preventDefault(); setFilters({ search: search.trim(), fromDate, toDate, vehicle }) }}>
+        <section className="admin-panel admin-bookings"><h2><Icon name="car" /> {status === 'ALL' ? 'All Bookings' : status === 'COMPLETED' ? 'Completed Rides' : `${statusLabel(status)} Bookings`}</h2>
+        {status === 'COMPLETED' && <p className="admin-helper">Completed in the past 7 days, newest first. Rides without a recorded completion time are not shown. Date filters use the pickup date.</p>}
+        <form className="admin-filters" onSubmit={(event) => { event.preventDefault(); setFilters({ search: search.trim(), fromDate, toDate, vehicle }) }}>
           <label className="admin-search"><span className="admin-sr-only">Search booking ID, customer or phone</span><Icon name="search" /><input placeholder="Search by Booking ID, Customer, Phone..." value={search} onChange={(event) => setSearch(event.target.value)} /></label>
-          <label><span className="admin-sr-only">From date</span><input aria-label="From date" type="date" value={fromDate} max={toDate || undefined} onChange={(event) => setFromDate(event.target.value)} /></label>
-          <label><span className="admin-sr-only">To date</span><input aria-label="To date" type="date" value={toDate} min={fromDate || undefined} onChange={(event) => setToDate(event.target.value)} /></label>
+          <label><span className="admin-sr-only">Pickup from date</span><input aria-label="Pickup from date" type="date" value={fromDate} max={toDate || undefined} onChange={(event) => setFromDate(event.target.value)} /></label>
+          <label><span className="admin-sr-only">Pickup to date</span><input aria-label="Pickup to date" type="date" value={toDate} min={fromDate || undefined} onChange={(event) => setToDate(event.target.value)} /></label>
           <label><span className="admin-sr-only">Vehicle type</span><select value={vehicle} onChange={(event) => setVehicle(event.target.value)}><option value="">All Vehicle Types</option>{vehicles.map((type) => <option key={type}>{type}</option>)}</select></label>
           <button type="submit" className="admin-search-button"><Icon name="search" /> Search</button><button type="button" className="admin-reset" onClick={reset}><Icon name="reset" /> Reset</button>
         </form>
-        {bookingError && <p className="admin-count-error" role="alert">{bookingError} <button type="button" onClick={() => { setBookingError(''); setBookingAttempt((attempt) => attempt + 1) }}>Retry</button></p>}
-        {!allBookings && !bookingError && <p className="admin-empty" role="status">Loading bookings...</p>}
-        {allBookings && <><div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Booking ID</th><th>Customer</th><th>Ride Date &amp; Time</th><th>Route (From → To)</th><th>Vehicle</th><th>Status</th><th>Actions</th></tr></thead><tbody>{bookings.map((booking) => <tr key={booking.bookingReference}><td><button className="admin-booking-link" type="button" onClick={() => showDetails(booking)}>{booking.bookingReference}</button></td><td><strong>{booking.customerName}</strong><br />{booking.phone}</td><td><strong>{formatDate(booking.pickupDateTime)}</strong><br />{formatTime(booking.pickupDateTime)}</td><td><span className="admin-route"><Icon name="pin" /> {booking.pickup}</span>{booking.via && <span className="admin-route">Via: {booking.via}</span>}<span className="admin-route"><span aria-hidden="true">→</span> {booking.dropoff}</span></td><td><strong>{booking.vehicleType}</strong></td><td><span className={`admin-status status-${booking.status.toLowerCase()}`}>{statusLabel(booking.status)}</span></td><td><div className="admin-actions">{actionsForStatus(booking.status).map((action) => <button key={action.status} className={`admin-action ${action.color}`} type="button" title={action.label} aria-label={`${action.label} ${booking.bookingReference}`} disabled={updating} onClick={() => void updateStatus(booking, action)}><Icon name={action.icon} /></button>)}</div></td></tr>)}</tbody></table>{bookings.length === 0 && <p className="admin-empty">No bookings match your filters.</p>}</div>
-        <p className="admin-table-footer">Showing {bookings.length} of {allBookings.length} bookings.</p></>}</section>
-        <section className="admin-mobile-bookings" aria-label="Mobile bookings"><h2>{mobileStatus === 'ALL' ? 'All Bookings' : `${statusLabel(mobileStatus)} Bookings`}</h2>
+        {listedError && <p className="admin-count-error" role="alert">{listedError} <button type="button" onClick={() => { if (status === 'COMPLETED') { setCompletedError(''); setCompletedAttempt((attempt) => attempt + 1) } else { setBookingError(''); setBookingAttempt((attempt) => attempt + 1) } }}>Retry</button></p>}
+        {!listedBookings && !listedError && <p className="admin-empty" role="status">Loading bookings...</p>}
+        {listedBookings && <><div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Booking ID</th><th>Customer</th><th>Ride Date &amp; Time</th>{status === 'COMPLETED' && <th>Completed Date &amp; Time</th>}<th>Route (From → To)</th><th>Vehicle</th><th>Status</th><th>Actions</th></tr></thead><tbody>{bookings.map((booking) => <tr key={booking.bookingReference}><td><button className="admin-booking-link" type="button" onClick={() => showDetails(booking)}>{booking.bookingReference}</button></td><td><strong>{booking.customerName}</strong><br />{booking.phone}</td><td><strong>{formatDate(booking.pickupDateTime)}</strong><br />{formatTime(booking.pickupDateTime)}</td>{status === 'COMPLETED' && <td>{booking.completedAtUtc && <><strong>{formatDate(booking.completedAtUtc)}</strong><br />{formatTime(booking.completedAtUtc)}</>}</td>}<td><span className="admin-route"><Icon name="pin" /> {booking.pickup}</span>{booking.via && <span className="admin-route">Via: {booking.via}</span>}<span className="admin-route"><span aria-hidden="true">→</span> {booking.dropoff}</span></td><td><strong>{booking.vehicleType}</strong></td><td><span className={`admin-status status-${booking.status.toLowerCase()}`}>{statusLabel(booking.status)}</span></td><td><div className="admin-actions">{actionsForStatus(booking.status).map((action) => <button key={action.status} className={`admin-action ${action.color}`} type="button" title={action.label} aria-label={`${action.label} ${booking.bookingReference}`} disabled={updating} onClick={() => void updateStatus(booking, action)}><Icon name={action.icon} /></button>)}</div></td></tr>)}</tbody></table>{bookings.length === 0 && <p className="admin-empty">No bookings match your filters.</p>}</div>
+        <p className="admin-table-footer">Showing {bookings.length} of {listedBookings.length} bookings.</p></>}</section>
+        <section className="admin-mobile-bookings" aria-label="Mobile bookings"><h2>{mobileStatus === 'ALL' ? 'All Bookings' : mobileStatus === 'COMPLETED' ? 'Completed Rides' : `${statusLabel(mobileStatus)} Bookings`}</h2>
+          {mobileStatus === 'COMPLETED' && <p className="admin-helper">Completed in the past 7 days, newest first. Rides without a recorded completion time are not shown.</p>}
           {(mobileStatus === 'COMPLETED' ? completedError : bookingError) && <p className="admin-count-error" role="alert">{mobileStatus === 'COMPLETED' ? completedError : bookingError} <button type="button" onClick={() => { if (mobileStatus === 'COMPLETED') { setCompletedError(''); setCompletedAttempt((attempt) => attempt + 1) } else { setBookingError(''); setBookingAttempt((attempt) => attempt + 1) } }}>Retry</button></p>}
           {!mobileBookings && !(mobileStatus === 'COMPLETED' ? completedError : bookingError) && <p className="admin-empty" role="status">Loading bookings...</p>}
           {mobileBookings?.length === 0 && <p className="admin-empty">No bookings in this category.</p>}
-          {mobileBookings?.map((booking) => <article className="admin-booking-card" key={booking.bookingReference}><div className="admin-card-heading"><button className="admin-booking-link" type="button" onClick={() => showDetails(booking)}>{booking.bookingReference}</button><span className={`admin-status status-${booking.status.toLowerCase()}`}>{statusLabel(booking.status)}</span></div><p className="admin-card-customer"><strong>{booking.customerName}</strong><br />{booking.phone}</p><div className="admin-card-details"><p><Icon name="calendar" /> {formatDate(booking.pickupDateTime)} · {formatTime(booking.pickupDateTime)}</p><p><Icon name="pin" /> <span><strong>Pickup:</strong> {booking.pickup}<br />{booking.via && <><strong>Via:</strong> {booking.via}<br /></>}<strong>Drop-off:</strong> {booking.dropoff}</span></p><p><Icon name="car" /> {booking.vehicleType}</p></div>{actionsForStatus(booking.status).length > 0 && <div className="admin-card-actions">{actionsForStatus(booking.status).map((action) => <button key={action.status} type="button" className={`admin-card-action ${action.color}`} disabled={updating} onClick={() => void updateStatus(booking, action)}>{action.status === 'REJECTED' ? 'Reject' : action.status === 'COMPLETED' ? 'Complete Ride' : action.label}</button>)}</div>}</article>)}
+          {mobileBookings?.map((booking) => <article className="admin-booking-card" key={booking.bookingReference}><div className="admin-card-heading"><button className="admin-booking-link" type="button" onClick={() => showDetails(booking)}>{booking.bookingReference}</button><span className={`admin-status status-${booking.status.toLowerCase()}`}>{statusLabel(booking.status)}</span></div><p className="admin-card-customer"><strong>{booking.customerName}</strong><br />{booking.phone}</p><div className="admin-card-details"><p><Icon name="calendar" /> {formatDate(booking.pickupDateTime)} · {formatTime(booking.pickupDateTime)}</p>{booking.completedAtUtc && <p><Icon name="checkCalendar" /> Completed: {formatDate(booking.completedAtUtc)} · {formatTime(booking.completedAtUtc)}</p>}<p><Icon name="pin" /> <span><strong>Pickup:</strong> {booking.pickup}<br />{booking.via && <><strong>Via:</strong> {booking.via}<br /></>}<strong>Drop-off:</strong> {booking.dropoff}</span></p><p><Icon name="car" /> {booking.vehicleType}</p></div>{actionsForStatus(booking.status).length > 0 && <div className="admin-card-actions">{actionsForStatus(booking.status).map((action) => <button key={action.status} type="button" className={`admin-card-action ${action.color}`} disabled={updating} onClick={() => void updateStatus(booking, action)}>{action.status === 'REJECTED' ? 'Reject' : action.status === 'COMPLETED' ? 'Complete Ride' : action.label}</button>)}</div>}</article>)}
         </section>
         <div className="admin-bottom"><section className="admin-panel" aria-busy={!summary && !summaryError}><div className="admin-panel-title"><h2><Icon name="calendar" /> Today's Operational Summary</h2></div><div className="admin-summary"><div><Icon name="car" /><span>Today's Bookings<strong>{summary?.bookings ?? '—'}</strong></span></div><div><Icon name="pin" /><span>Today's Pickups<strong>{summary?.pickups ?? '—'}</strong></span></div><div><Icon name="money" /><span>Today's booking estimates<strong>{summary ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(summary.newBookingEstimatesDollars) : '—'}</strong></span></div><div><Icon name="money" /><span>Today's pickup revenue estimate<strong>{summary ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(summary.estimatedRevenueDollars) : '—'}</strong></span></div></div><p className="admin-helper">Local day: booking estimates include pending, confirmed, active and completed bookings created today, including future pickups. Pickup revenue includes confirmed, active and completed pickups today. Estimates are not payments.</p>{summaryError && <p className="admin-count-error" role="alert">{summaryError} <button type="button" onClick={() => { setSummaryError(''); setSummaryAttempt((attempt) => attempt + 1) }}>Retry</button></p>}</section></div>
         </>}
       </main>
       <div className="admin-mobile-navigation">
-        {mobileMenu === 'rides' && <nav className="admin-mobile-popup" id="admin-mobile-rides" aria-label="Ride categories">{[...statusLinks, { label: 'Completed', status: 'COMPLETED' as const }].map((item) => <button key={item.status} type="button" aria-pressed={mobileStatus === item.status} onClick={() => selectMobileStatus(item.status)}>{item.label}</button>)}</nav>}
+        {mobileMenu === 'rides' && <nav className="admin-mobile-popup" id="admin-mobile-rides" aria-label="Ride categories">{statusLinks.map((item) => <button key={item.status} type="button" aria-pressed={mobileStatus === item.status} onClick={() => selectMobileStatus(item.status)}>{item.label}</button>)}</nav>}
         {mobileMenu === 'more' && <nav className="admin-mobile-popup" id="admin-mobile-more" aria-label="More navigation">{navigation.filter((item) => item.name !== 'Drivers').map((item) => <button key={item.name} type="button" disabled={item.name !== 'Vehicles'} onClick={() => { setVehicleMaster(true); setMobileMenu(null) }}>{item.name} {item.name !== 'Vehicles' && <small>Coming soon</small>}</button>)}</nav>}
         <nav className="admin-mobile-bottom" aria-label="Mobile navigation"><button type="button" onClick={reset}><Icon name="dashboard" />Dashboard</button><button type="button" aria-expanded={mobileMenu === 'rides'} aria-controls="admin-mobile-rides" onClick={() => setMobileMenu(mobileMenu === 'rides' ? null : 'rides')}><Icon name="car" />Rides</button><button type="button" disabled title="Drivers page coming soon"><Icon name="users" />Drivers</button><button type="button" aria-expanded={mobileMenu === 'more'} aria-controls="admin-mobile-more" onClick={() => setMobileMenu(mobileMenu === 'more' ? null : 'more')}><Icon name="menu" />More</button></nav>
       </div>

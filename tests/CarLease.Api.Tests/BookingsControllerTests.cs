@@ -37,6 +37,34 @@ public class BookingsControllerTests
         Assert.IsType<UnauthorizedObjectResult>(await controller.Cancel("RLEARL", new(BookingStatuses.PendingReview), CancellationToken.None));
     }
 
+    [Fact]
+    public async Task CustomerReceipts_AreVisibleOnlyToTheirOwner()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        var (controller, _, customer) = await CreateAuthenticatedController(db);
+        var other = new Customer { CustomerName = "Other", Phone = "222" };
+        var own = new Booking { Customer = customer, BookingReference = "RLOWN", Status = "COMPLETED" };
+        var foreign = new Booking { Customer = other, BookingReference = "RLOTHER", Status = "COMPLETED" };
+        var admin = new AdminLogin { Username = "admin", NormalizedUsername = "ADMIN" };
+        db.AddRange(own, foreign, admin);
+        db.PaymentReceipts.AddRange(
+            new PaymentReceipt { Booking = own, PaidAmountDollars = 20, PaymentMethod = "CASH", IssuedAtUtc = DateTime.UtcNow, IssuedByAdminId = admin.Id, ImageSvg = "<svg>own</svg>" },
+            new PaymentReceipt { Booking = foreign, PaidAmountDollars = 30, PaymentMethod = "ZELLE", IssuedAtUtc = DateTime.UtcNow, IssuedByAdminId = admin.Id, ImageSvg = "<svg>other</svg>" });
+        await db.SaveChangesAsync();
+        var list = Assert.IsType<OkObjectResult>(await controller.GetMyReceipts(CancellationToken.None));
+        var serialized = System.Text.Json.JsonSerializer.Serialize(list.Value);
+        Assert.Contains("RLOWN", serialized);
+        Assert.DoesNotContain("RLOTHER", serialized);
+        var result = Assert.IsType<FileContentResult>(await controller.GetMyReceipt("RLOWN", CancellationToken.None));
+        Assert.Contains("own", System.Text.Encoding.UTF8.GetString(result.FileContents));
+        Assert.IsType<NotFoundObjectResult>(await controller.GetMyReceipt("RLOTHER", CancellationToken.None));
+        controller.Request.Headers.Remove("Cookie");
+        Assert.IsType<UnauthorizedObjectResult>(await controller.GetMyReceipt("RLOWN", CancellationToken.None));
+        Assert.IsType<UnauthorizedObjectResult>(await controller.GetMyReceipts(CancellationToken.None));
+    }
+
     [Theory]
     [InlineData("PENDING_REVIEW")]
     [InlineData("CONFIRMED")]

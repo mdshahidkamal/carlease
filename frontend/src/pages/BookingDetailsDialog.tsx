@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { authApiBaseUrl } from '../auth/api'
 import { customerBookingStatus } from './bookingStatus'
+import { isPaymentMethod, paymentMethodLabel } from './paymentMethod'
+import type { PaymentMethod } from './paymentMethod'
 
 interface BookingDetails {
   bookingReference: string
@@ -16,6 +18,7 @@ interface BookingDetails {
   estimatedDistanceMiles: number | null
   estimatedAmountDollars: number
   preferences: string | null
+  paymentMethod: PaymentMethod | null
 }
 
 type DetailsState = { type: 'loading' } | { type: 'error'; message: string } | { type: 'loaded'; booking: BookingDetails }
@@ -54,6 +57,7 @@ export default function BookingDetailsDialog({ reference, onClose, onCancelled }
         if (response.status === 401) throw new Error('Your session has expired. Please sign in again to view this ride.')
         if (!response.ok) throw new Error(`Could not load ride details (HTTP ${response.status}).`)
         const booking: BookingDetails = await response.json()
+        if (booking.paymentMethod !== null && !isPaymentMethod(booking.paymentMethod)) throw new Error('The server returned an invalid payment method.')
         if (!controller.signal.aborted) setState({ type: 'loaded', booking })
       })
       .catch((error: unknown) => {
@@ -119,6 +123,7 @@ export default function BookingDetailsDialog({ reference, onClose, onCancelled }
           <div className="ride-panel ride-stat"><RideIcon name="distance" /><div><dt>Est. distance</dt><dd>{state.booking.estimatedDistanceMiles === null ? 'Not available' : <>{state.booking.estimatedDistanceMiles.toLocaleString()} <small>miles</small></>}</dd></div></div>
         </div>
         <div className="ride-panel ride-amount"><span className="ride-amount-icon" aria-hidden="true">$</span><div><dt>Estimated amount</dt><dd>{state.booking.estimatedAmountDollars.toLocaleString('en-US', { style: 'currency', currency: 'USD' })}</dd></div></div>
+        <div className="ride-panel ride-preferences"><dt>Payment method</dt><dd>{paymentMethodLabel(state.booking.paymentMethod)}</dd></div>
         {state.booking.preferences && <div className="ride-panel ride-preferences"><dt>Preferences</dt><dd>{state.booking.preferences}</dd></div>}
       </dl>}
     </div>

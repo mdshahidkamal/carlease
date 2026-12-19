@@ -17,6 +17,7 @@ public class CreateBookingRequest
     [Required] public DateTimeOffset? PickupAtUtc { get; set; }
     [StringLength(100)] public string? PickupTimeZoneId { get; set; }
     [Required] public Guid? VehicleId { get; set; }
+    [Required, StringLength(20)] public string? PaymentMethod { get; set; }
     [Range(1, 12)] public int PassengerCount { get; set; }
     [Range(0, 12)] public int KidsCount { get; set; }
     [Required, Range(0, 30)] public int? BaggageCount { get; set; }

@@ -47,7 +47,7 @@ public class BookingsController(ApplicationDbContext db, BookingEmailNotificatio
             .Where(x => x.CustomerId == session.CustomerId && x.BookingReference == bookingReference)
             .Select(x => new CustomerBookingDetails(x.BookingReference, x.Pickup, x.Via, x.Dropoff, x.PickupDateTime, x.Status,
                 x.VehicleType, x.PassengerCount, x.KidsCount, x.BaggageCount,
-                x.EstimatedDistanceMiles, x.EstimatedAmountDollars, x.Preferences))
+                x.EstimatedDistanceMiles, x.EstimatedAmountDollars, x.Preferences, x.PaymentMethod))
             .SingleOrDefaultAsync(cancellationToken);
         return booking is null ? NotFound(new { message = "Booking not found." }) : Ok(booking);
     }
@@ -114,6 +114,8 @@ public class BookingsController(ApplicationDbContext db, BookingEmailNotificatio
             return BadRequest(new { message = "Please enter a valid passenger count." });
         if (request.BaggageCount is null or < 0 or > 30)
             return BadRequest(new { message = "Please enter a valid baggage count." });
+        if (!PaymentMethods.IsValid(request.PaymentMethod))
+            return BadRequest(new { message = "Please select Cash, Zelle, or Credit Card as the payment method." });
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var vehicles = db.Database.IsNpgsql()
             ? db.Vehicles.FromSqlInterpolated($"SELECT * FROM \"Vehicles\" WHERE \"Id\" = {request.VehicleId} FOR UPDATE")
@@ -146,6 +148,7 @@ public class BookingsController(ApplicationDbContext db, BookingEmailNotificatio
             EstimatedAmountDollars = estimatedAmount,
             PickupDateTime = pickupDateTime,
             PickupTimeZoneId = string.IsNullOrEmpty(pickupTimeZoneId) ? null : pickupTimeZoneId,
+            PaymentMethod = request.PaymentMethod,
             VehicleId = vehicle.Id, VehicleType = vehicle.VehicleName,
             PassengerCount = request.PassengerCount, KidsCount = request.KidsCount, BaggageCount = request.BaggageCount.Value,
             Preferences = request.Preferences?.Trim()

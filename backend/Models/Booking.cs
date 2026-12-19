@@ -19,6 +19,7 @@ public class Booking
     public decimal EstimatedAmountDollars { get; set; }
     public DateTime PickupDateTime { get; set; }
     public string? PickupTimeZoneId { get; set; }
+    public string? PaymentMethod { get; set; }
     public string VehicleType { get; set; } = string.Empty;
     public Guid? VehicleId { get; set; }
     public Vehicle? Vehicle { get; set; }

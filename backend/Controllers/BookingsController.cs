@@ -114,16 +114,25 @@ public class BookingsController(ApplicationDbContext db, BookingEmailNotificatio
             return BadRequest(new { message = "Please enter a valid passenger count." });
         if (request.BaggageCount is null or < 0 or > 30)
             return BadRequest(new { message = "Please enter a valid baggage count." });
-        var vehicle = await db.Vehicles.AsNoTracking()
-            .SingleOrDefaultAsync(x => x.Id == request.VehicleId && x.IsActive, cancellationToken);
-        if (vehicle is null)
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var vehicles = db.Database.IsNpgsql()
+            ? db.Vehicles.FromSqlInterpolated($"SELECT * FROM \"Vehicles\" WHERE \"Id\" = {request.VehicleId} FOR UPDATE")
+            : db.Vehicles.Where(x => x.Id == request.VehicleId);
+        var vehicle = await vehicles.AsNoTracking().SingleOrDefaultAsync(cancellationToken);
+        if (vehicle is null || !vehicle.IsActive)
             return BadRequest(new { message = "Please select an available vehicle." });
         if (request.PassengerCount > vehicle.PassengerCapacity)
             return BadRequest(new { message = $"The selected vehicle supports no more than {vehicle.PassengerCapacity} passengers." });
         if (request.BaggageCount.Value > vehicle.LuggageCapacity)
             return BadRequest(new { message = $"The selected vehicle supports no more than {vehicle.LuggageCapacity} bags." });
+        if (vehicle.RatePerMile is null or <= 0)
+            return BadRequest(new { message = "Pricing is not available for the selected vehicle. Please select another vehicle or contact us." });
+        var distanceMiles = Math.Round(request.EstimatedDistanceMiles.Value, 2, MidpointRounding.AwayFromZero);
+        var estimatedAmount = Math.Round(distanceMiles * vehicle.RatePerMile.Value, 2, MidpointRounding.AwayFromZero);
+        if (estimatedAmount > 9999999999.99m)
+            return BadRequest(new { message = "The estimated amount exceeds the supported limit. Please contact us." });
         var pickupTimeZoneId = request.PickupTimeZoneId?.Trim();
-        if (!string.IsNullOrEmpty(pickupTimeZoneId) && !TimeZoneInfo.TryFindSystemTimeZoneById(pickupTimeZoneId, out _))
+        if (!string.IsNullOrEmpty(pickupTimeZoneId) && !BookingTimeZone.TryFind(pickupTimeZoneId, out _))
             return BadRequest(new { message = "Please provide a valid pickup time zone." });
 
         var booking = new Booking
@@ -133,8 +142,8 @@ public class BookingsController(ApplicationDbContext db, BookingEmailNotificatio
             Via = string.IsNullOrWhiteSpace(request.Via) ? null : request.Via.Trim(),
             Dropoff = request.Dropoff.Trim(), DropoffPlaceId = request.DropoffPlaceId,
             DropoffLatitude = request.DropoffLatitude, DropoffLongitude = request.DropoffLongitude,
-            EstimatedDistanceMiles = Math.Round(request.EstimatedDistanceMiles.Value, 2, MidpointRounding.AwayFromZero),
-            EstimatedAmountDollars = 0m,
+            EstimatedDistanceMiles = distanceMiles,
+            EstimatedAmountDollars = estimatedAmount,
             PickupDateTime = pickupDateTime,
             PickupTimeZoneId = string.IsNullOrEmpty(pickupTimeZoneId) ? null : pickupTimeZoneId,
             VehicleId = vehicle.Id, VehicleType = vehicle.VehicleName,
@@ -151,6 +160,7 @@ public class BookingsController(ApplicationDbContext db, BookingEmailNotificatio
             {
                 await emailNotifications.EnqueueBookingCreatedAsync(db, booking, cancellationToken);
                 await db.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
                 return StatusCode(StatusCodes.Status201Created, new CreateBookingResponse(booking.Id, booking.BookingReference, booking.Status));
             }
             catch (DbUpdateException ex) when (IsBookingReferenceConflict(ex) && attempt < maxReferenceAttempts - 1)

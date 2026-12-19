@@ -52,6 +52,24 @@ public class TransactionalEmailTests
         Assert.Contains("12:30 PM (UTC-05:00)", rendered.TextBody);
     }
 
+    [Theory]
+    [InlineData("Asia/Calcutta")]
+    [InlineData("Asia/Kolkata")]
+    public void Template_UsesIndianPickupTimeZoneAcrossDateBoundary(string timeZoneId)
+    {
+        var snapshot = CreateSnapshot() with
+        {
+            PickupDateTime = new DateTime(2024, 1, 15, 20, 0, 0, DateTimeKind.Utc),
+            PickupTimeZoneId = timeZoneId
+        };
+        var rendered = new BookingEmailTemplateService().Render(
+            BookingEmailEventTypes.BookingCreated,
+            JsonSerializer.Serialize(snapshot, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+
+        Assert.Contains("Tuesday, 16 January 2024", rendered.TextBody);
+        Assert.Contains("1:30 AM (UTC+05:30)", rendered.TextBody);
+    }
+
     [Fact]
     public void Template_EscapesCustomerContentAndOmitsMissingRejectionReason()
     {

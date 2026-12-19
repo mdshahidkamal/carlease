@@ -43,8 +43,17 @@ public class AdminDashboardController(ApplicationDbContext db, AdminAccountServi
 
         var start = startUtc.Value.UtcDateTime;
         var end = endUtc.Value.UtcDateTime;
-        var bookings = await db.Bookings.AsNoTracking()
-            .CountAsync(booking => booking.CreatedAtUtc >= start && booking.CreatedAtUtc < end, cancellationToken);
+        var bookings = 0;
+        var bookingEstimates = 0m;
+        var created = db.Bookings.AsNoTracking()
+            .Where(booking => booking.CreatedAtUtc >= start && booking.CreatedAtUtc < end)
+            .Select(booking => new { booking.Status, booking.EstimatedAmountDollars });
+        await foreach (var booking in created.AsAsyncEnumerable().WithCancellation(cancellationToken))
+        {
+            bookings++;
+            if (booking.Status is BookingStatuses.PendingReview or BookingStatuses.Confirmed or "ACTIVE" or "COMPLETED")
+                bookingEstimates += booking.EstimatedAmountDollars;
+        }
         var pickups = 0;
         var revenue = 0m;
         var scheduled = db.Bookings.AsNoTracking()
@@ -55,7 +64,7 @@ public class AdminDashboardController(ApplicationDbContext db, AdminAccountServi
             pickups++;
             if (booking.Status is "CONFIRMED" or "ACTIVE" or "COMPLETED") revenue += booking.EstimatedAmountDollars;
         }
-        return Ok(new AdminOperationalSummary(bookings, pickups, revenue));
+        return Ok(new AdminOperationalSummary(bookings, pickups, revenue, bookingEstimates));
     }
 
     [HttpGet("bookings")]
@@ -147,28 +156,11 @@ public class AdminDashboardController(ApplicationDbContext db, AdminAccountServi
         return NoContent();
     }
 
-    private bool IsTrustedOrigin()
-    {
-        var value = Request.Headers.Origin.ToString();
-        if (!Uri.TryCreate(value, UriKind.Absolute, out var origin) ||
-            (origin.Scheme != Uri.UriSchemeHttp && origin.Scheme != Uri.UriSchemeHttps) ||
-            !string.IsNullOrEmpty(origin.UserInfo) || origin.AbsolutePath != "/" ||
-            !string.IsNullOrEmpty(origin.Query) || !string.IsNullOrEmpty(origin.Fragment)) return false;
-        if (environment.IsDevelopment()) return IsLoopbackHost(Request.Host.Host) && IsLoopbackHost(origin.Host);
-        return environment.IsStaging() &&
-            Uri.TryCreate(configuration["Admin:AllowedOrigin"], UriKind.Absolute, out var frontend) &&
-            frontend.Scheme == Uri.UriSchemeHttps && string.IsNullOrEmpty(frontend.UserInfo) &&
-            frontend.AbsolutePath == "/" && string.IsNullOrEmpty(frontend.Query) && string.IsNullOrEmpty(frontend.Fragment) &&
-            string.Equals(origin.GetLeftPart(UriPartial.Authority), frontend.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool IsLoopbackHost(string host) =>
-        string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) ||
-        (IPAddress.TryParse(host.Trim('[', ']'), out var address) && IPAddress.IsLoopback(address));
+    private bool IsTrustedOrigin() => AdminAccess.IsTrustedOrigin(environment, HttpContext, configuration);
 }
 
 public record AdminBookingCounts(int PendingReview, int Confirmed, int Active);
-public record AdminOperationalSummary(int Bookings, int Pickups, decimal EstimatedRevenueDollars);
+public record AdminOperationalSummary(int Bookings, int Pickups, decimal EstimatedRevenueDollars, decimal NewBookingEstimatesDollars);
 public record AdminBooking(string BookingReference, string CustomerName, string Phone, DateTime PickupDateTime,
     string Pickup, string? Via, string Dropoff, string VehicleType, string Status, int PassengerCount, int BaggageCount, string? Preferences);
 public record FailedEmailNotification(Guid Id, string BookingReference, string EventType, string MaskedRecipient,

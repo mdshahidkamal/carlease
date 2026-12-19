@@ -13,6 +13,8 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
 
     public DbSet<Vehicle> Vehicles => Set<Vehicle>();
 
+    public DbSet<VehicleAudit> VehicleAudits => Set<VehicleAudit>();
+
     public DbSet<Customer> Customers => Set<Customer>();
 
     public DbSet<AuthOtpChallenge> AuthOtpChallenges => Set<AuthOtpChallenge>();
@@ -80,7 +82,24 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
 
         var vehicle = modelBuilder.Entity<Vehicle>();
         vehicle.HasKey(x => x.Id);
+        vehicle.Property(x => x.VehicleCode).HasMaxLength(30).IsRequired();
         vehicle.Property(x => x.VehicleName).HasMaxLength(100).IsRequired();
+        vehicle.Property(x => x.Make).HasMaxLength(100);
+        vehicle.Property(x => x.Model).HasMaxLength(100);
+        vehicle.Property(x => x.Type).HasMaxLength(100);
+        vehicle.Property(x => x.RegistrationNumber).HasMaxLength(50);
+        vehicle.Property(x => x.Colour).HasMaxLength(50);
+        vehicle.Property(x => x.Vin).HasMaxLength(50);
+        vehicle.Property(x => x.Description).HasMaxLength(500);
+        vehicle.Property(x => x.ImageKey).HasMaxLength(512);
+        vehicle.Property(x => x.DeactivationReason).HasMaxLength(500);
+        vehicle.Property(x => x.RatePerMile).HasPrecision(12, 2);
+        vehicle.Property(x => x.Revision).IsConcurrencyToken();
+        var vehicleAudit = modelBuilder.Entity<VehicleAudit>();
+        vehicleAudit.ToTable("VehicleAudit");
+        vehicleAudit.HasKey(x => x.Id);
+        vehicleAudit.Property(x => x.Action).HasMaxLength(32).IsRequired();
+        vehicleAudit.HasOne<Vehicle>().WithMany().HasForeignKey(x => x.VehicleId).OnDelete(DeleteBehavior.Restrict);
 
         var customer = modelBuilder.Entity<Customer>();
         customer.HasKey(x => x.Id);

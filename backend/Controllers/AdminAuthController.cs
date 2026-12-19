@@ -98,4 +98,23 @@ public static class AdminAccess
 
     public static bool IsAuthenticated(ClaimsPrincipal user) =>
         user.Identities.Any(identity => identity.IsAuthenticated && identity.AuthenticationType == AdminAuthController.Scheme);
+
+    public static bool IsTrustedOrigin(IWebHostEnvironment environment, HttpContext context, IConfiguration configuration)
+    {
+        var value = context.Request.Headers.Origin.ToString();
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var origin) ||
+            (origin.Scheme != Uri.UriSchemeHttp && origin.Scheme != Uri.UriSchemeHttps) ||
+            !string.IsNullOrEmpty(origin.UserInfo) || origin.AbsolutePath != "/" ||
+            !string.IsNullOrEmpty(origin.Query) || !string.IsNullOrEmpty(origin.Fragment)) return false;
+        if (environment.IsDevelopment()) return IsLoopbackHost(context.Request.Host.Host) && IsLoopbackHost(origin.Host);
+        return environment.IsStaging() &&
+            Uri.TryCreate(configuration["Admin:AllowedOrigin"], UriKind.Absolute, out var frontend) &&
+            frontend.Scheme == Uri.UriSchemeHttps && string.IsNullOrEmpty(frontend.UserInfo) &&
+            frontend.AbsolutePath == "/" && string.IsNullOrEmpty(frontend.Query) && string.IsNullOrEmpty(frontend.Fragment) &&
+            string.Equals(origin.GetLeftPart(UriPartial.Authority), frontend.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsLoopbackHost(string host) =>
+        string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) ||
+        (IPAddress.TryParse(host.Trim('[', ']'), out var address) && IPAddress.IsLoopback(address));
 }

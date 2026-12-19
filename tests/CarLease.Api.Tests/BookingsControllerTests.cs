@@ -343,7 +343,7 @@ public class BookingsControllerTests
         Assert.Equal(request.DropoffLatitude, booking.DropoffLatitude);
         Assert.Equal(request.DropoffLongitude, booking.DropoffLongitude);
         Assert.Equal(7.39m, booking.EstimatedDistanceMiles);
-        Assert.Equal(0m, booking.EstimatedAmountDollars);
+        Assert.Equal(14.78m, booking.EstimatedAmountDollars);
         Assert.Equal(2, booking.PassengerCount);
         Assert.Equal(1, booking.KidsCount);
         Assert.Equal(2, booking.BaggageCount);
@@ -355,6 +355,42 @@ public class BookingsControllerTests
         Assert.Contains(notifications, notification => notification.Recipient == customer.Email);
         Assert.Contains(notifications, notification => notification.Recipient == "alerts@royallimoservice.us");
         Assert.All(notifications, notification => Assert.Contains(booking.BookingReference, notification.Subject));
+    }
+
+    [Theory]
+    [InlineData("Asia/Calcutta")]
+    [InlineData("Asia/Kolkata")]
+    [InlineData("America/New_York")]
+    [InlineData("UTC")]
+    public async Task Create_AcceptsAndPersistsBrowserTimeZone(string timeZoneId)
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        var (controller, vehicle, _) = await CreateAuthenticatedController(db);
+        var request = CreateRequest();
+        request.VehicleId = vehicle.Id;
+        request.PickupTimeZoneId = timeZoneId;
+
+        var result = await controller.Create(request, CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status201Created, Assert.IsType<ObjectResult>(result.Result).StatusCode);
+        Assert.Equal(timeZoneId, (await db.Bookings.SingleAsync()).PickupTimeZoneId);
+    }
+
+    [Fact]
+    public async Task Create_RejectsInvalidTimeZone()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        var (controller, vehicle, _) = await CreateAuthenticatedController(db);
+        var request = CreateRequest();
+        request.VehicleId = vehicle.Id;
+        request.PickupTimeZoneId = "Invalid/TimeZone";
+
+        Assert.IsType<BadRequestObjectResult>((await controller.Create(request, CancellationToken.None)).Result);
+        Assert.Empty(await db.Bookings.ToListAsync());
     }
 
     [Fact]
@@ -419,6 +455,57 @@ public class BookingsControllerTests
         Assert.Null(booking.Via);
         Assert.Null(booking.DropoffPlaceId);
         Assert.Null(booking.DropoffLongitude);
+    }
+
+    [Theory]
+    [InlineData(2, 7.385, 14.78)]
+    [InlineData(3, 7.385, 22.17)]
+    [InlineData(2.5, 1.01, 2.53)]
+    public async Task Create_UsesSelectedVehicleRateAndRoundsToCents(double rate, double miles, double expected)
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        var (controller, vehicle, _) = await CreateAuthenticatedController(db);
+        vehicle.RatePerMile = (decimal)rate;
+        await db.SaveChangesAsync();
+        var request = CreateRequest();
+        request.VehicleId = vehicle.Id;
+        request.EstimatedDistanceMiles = (decimal)miles;
+
+        var result = await controller.Create(request, CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status201Created, Assert.IsType<ObjectResult>(result.Result).StatusCode);
+        vehicle.RatePerMile = 9m;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var booking = await db.Bookings.SingleAsync();
+        Assert.Equal((decimal)expected, booking.EstimatedAmountDollars);
+        var details = await controller.GetMyBooking(booking.BookingReference, CancellationToken.None);
+        Assert.Equal((decimal)expected, Assert.IsType<CustomerBookingDetails>(Assert.IsType<OkObjectResult>(details.Result).Value).EstimatedAmountDollars);
+    }
+
+    [Theory]
+    [InlineData(null, 7.4)]
+    [InlineData(0d, 7.4)]
+    [InlineData(3d, 9999999999.99)]
+    public async Task Create_RejectsMissingRateOrExcessiveEstimate(double? rate, double miles)
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        var (controller, vehicle, _) = await CreateAuthenticatedController(db, enableNotifications: true);
+        vehicle.RatePerMile = rate is null ? null : (decimal)rate.Value;
+        await db.SaveChangesAsync();
+        var request = CreateRequest();
+        request.VehicleId = vehicle.Id;
+        request.EstimatedDistanceMiles = (decimal)miles;
+
+        var result = await controller.Create(request, CancellationToken.None);
+
+        Assert.IsType<BadRequestObjectResult>(result.Result);
+        Assert.Empty(await db.Bookings.ToListAsync());
+        Assert.Empty(await db.TransactionalEmailOutbox.ToListAsync());
     }
 
     [Theory]
@@ -519,7 +606,7 @@ public class BookingsControllerTests
         await using var db = CreateDatabase(connection);
         db.Vehicles.AddRange(
             new Vehicle { VehicleName = "SUV", PassengerCapacity = 6, LuggageCapacity = 4 },
-            new Vehicle { VehicleName = "Sedan", PassengerCapacity = 3, LuggageCapacity = 2 },
+            new Vehicle { VehicleName = "Sedan", PassengerCapacity = 3, LuggageCapacity = 2, RatePerMile = 2m },
             new Vehicle { VehicleName = "Inactive", PassengerCapacity = 1, IsActive = false });
         await db.SaveChangesAsync();
         var result = Assert.IsType<OkObjectResult>(await new VehiclesController(db).Get(CancellationToken.None));
@@ -530,13 +617,15 @@ public class BookingsControllerTests
         Assert.True(json.IndexOf("SUV", StringComparison.Ordinal) < json.IndexOf("Sedan", StringComparison.Ordinal));
         Assert.Contains("\"PassengerCapacity\":3", json);
         Assert.Contains("\"LuggageCapacity\":2", json);
+        Assert.Contains("\"RatePerMile\":2", json);
+        Assert.Contains("\"RatePerMile\":null", json);
     }
 
     private static async Task<(BookingsController Controller, Vehicle Vehicle, Customer Customer)> CreateAuthenticatedController(
         ApplicationDbContext db, bool enableNotifications = false)
     {
         var customer = new Customer { CustomerName = "Alex", Email = "alex@example.com", Phone = "+1 404 555 0100" };
-        var vehicle = new Vehicle { VehicleName = "Sedan", PassengerCapacity = 3, LuggageCapacity = 2 };
+        var vehicle = new Vehicle { VehicleName = "Sedan", PassengerCapacity = 3, LuggageCapacity = 2, RatePerMile = 2m };
         const string sessionToken = "test-session-token";
         db.CustomerSessions.Add(new CustomerSession
         {

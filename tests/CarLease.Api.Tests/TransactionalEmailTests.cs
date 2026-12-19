@@ -1,4 +1,7 @@
+using Amazon;
 using Amazon.Runtime;
+using Amazon.SimpleEmailV2;
+using Amazon.SimpleEmailV2.Model;
 using CarLease.Api.Data;
 using CarLease.Api.Models;
 using CarLease.Api.Services;
@@ -8,6 +11,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using Xunit;
 
@@ -225,6 +229,122 @@ public class TransactionalEmailTests
         Assert.Equal(0, sender.SendCount);
     }
 
+    [Fact]
+    public async Task ReceiptSave_QueuesDistinctSnapshotsAndSendsOriginalHtmlThroughSes()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        var booking = CreateBooking("customer@example.com");
+        db.Bookings.Add(booking);
+        await db.SaveChangesAsync();
+        var receipt = new PaymentReceipt { BookingId = booking.Id, HtmlContent = "<html>first café</html>" };
+        var service = CreateNotificationService(enabled: true);
+
+        Assert.True(await service.EnqueuePaymentReceiptAsync(db, booking, receipt, CancellationToken.None));
+        await db.SaveChangesAsync();
+        receipt.HtmlContent = "<html>replacement</html>";
+        Assert.True(await service.EnqueuePaymentReceiptAsync(db, booking, receipt, CancellationToken.None));
+        receipt.HtmlContent = "<html>later change</html>";
+        booking.Customer.CustomerName = "Changed";
+        await db.SaveChangesAsync();
+        var queued = await db.TransactionalEmailOutbox.OrderBy(x => x.CreatedAtUtc).ToListAsync();
+        Assert.Equal(2, queued.Count);
+        Assert.NotEqual(queued[0].EventKey, queued[1].EventKey);
+        Assert.All(queued, x => Assert.Equal(BookingEmailEventTypes.PaymentReceipt, x.EventType));
+
+        using var ses = new CapturingSesClient();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Auth:EmailFrom"] = "sender@example.com"
+        }).Build();
+        var sender = new SesTransactionalEmailSender(ses, config, Options.Create(new EmailNotificationOptions()));
+        var processor = CreateProcessor(db, sender);
+        Assert.True(await processor.ProcessNextAsync(CancellationToken.None));
+        Assert.True(await processor.ProcessNextAsync(CancellationToken.None));
+        Assert.False(await processor.ProcessNextAsync(CancellationToken.None));
+
+        Assert.Equal(2, ses.Messages.Count);
+        Assert.Equal("<html>first café</html>", ses.Messages[0].Content);
+        Assert.Equal("<html>replacement</html>", ses.Messages[1].Content);
+        Assert.All(ses.Messages, message =>
+        {
+            Assert.Equal("customer@example.com", Assert.Single(message.Request.Destination.ToAddresses));
+            Assert.Contains("Payment Receipt", message.Request.Content.Simple.Subject.Data);
+            Assert.Contains("Dear Alex", message.Request.Content.Simple.Body.Text.Data);
+            var attachment = Assert.Single(message.Request.Content.Simple.Attachments);
+            Assert.Equal("payment-receipt.html", attachment.FileName);
+            Assert.Equal("text/html", attachment.ContentType);
+            Assert.Equal("ATTACHMENT", attachment.ContentDisposition.Value);
+            Assert.Equal("BASE64", attachment.ContentTransferEncoding.Value);
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReceiptEmail_StillRendersPreviouslyQueuedLegacyAttachments(bool pdf)
+    {
+        var payload = JsonSerializer.Serialize(new { bookingReference = "RLMAIL", customerName = "Alex", imageSvg = "<svg>legacy</svg>", pdfContent = pdf ? Encoding.UTF8.GetBytes("%PDF-legacy") : null });
+        var attachment = new BookingEmailTemplateService().Render(BookingEmailEventTypes.PaymentReceipt, payload).Attachment;
+        Assert.NotNull(attachment);
+        Assert.Equal(pdf ? "payment-receipt.pdf" : "payment-receipt.svg", attachment.FileName);
+        Assert.Equal(pdf ? "%PDF-legacy" : "<svg>legacy</svg>", Encoding.UTF8.GetString(attachment.Content));
+    }
+
+    [Fact]
+    public async Task ReceiptSave_RollsBackWithCallerTransaction()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        var booking = CreateBooking("customer@example.com");
+        db.Bookings.Add(booking);
+        await db.SaveChangesAsync();
+
+        await using (var transaction = await db.Database.BeginTransactionAsync())
+        {
+            Assert.True(await CreateNotificationService(enabled: true).EnqueuePaymentReceiptAsync(
+                db, booking, new PaymentReceipt { HtmlContent = "<html>receipt</html>" }, CancellationToken.None));
+            await db.SaveChangesAsync();
+            await transaction.RollbackAsync();
+        }
+        db.ChangeTracker.Clear();
+        Assert.Empty(await db.TransactionalEmailOutbox.ToListAsync());
+    }
+
+    [Fact]
+    public async Task ReceiptSave_MissingHtmlDoesNotQueueEmail()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        var booking = CreateBooking("customer@example.com");
+        db.Bookings.Add(booking);
+        await db.SaveChangesAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => CreateNotificationService(enabled: true).EnqueuePaymentReceiptAsync(db, booking, new PaymentReceipt(), CancellationToken.None));
+        Assert.Empty(await db.TransactionalEmailOutbox.ToListAsync());
+    }
+
+    [Theory]
+    [InlineData(false, "customer@example.com")]
+    [InlineData(true, null)]
+    [InlineData(true, "not-an-email")]
+    public async Task ReceiptSave_SkipsWhenDisabledOrCustomerEmailInvalid(bool enabled, string? email)
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        var booking = CreateBooking(email);
+        db.Bookings.Add(booking);
+        await db.SaveChangesAsync();
+
+        Assert.False(await CreateNotificationService(enabled).EnqueuePaymentReceiptAsync(
+            db, booking, new PaymentReceipt { HtmlContent = "<html>receipt</html>" }, CancellationToken.None));
+        await db.SaveChangesAsync();
+        Assert.Empty(await db.TransactionalEmailOutbox.ToListAsync());
+    }
+
     private static ApplicationDbContext CreateDatabase(SqliteConnection connection)
     {
         var db = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(connection).Options);
@@ -239,7 +359,7 @@ public class TransactionalEmailTests
         new(Options.Create(options), new BookingEmailTemplateService(), NullLogger<BookingEmailNotificationService>.Instance);
 
     private static TransactionalEmailOutboxProcessor CreateProcessor(
-        ApplicationDbContext db, FakeTransactionalEmailSender sender, int maxAttempts = 3) =>
+        ApplicationDbContext db, ITransactionalEmailSender sender, int maxAttempts = 3) =>
         new(db, sender, new BookingEmailTemplateService(),
             Options.Create(new EmailNotificationOptions { MaximumRetryAttempts = maxAttempts, RetryDelayMinutes = 1 }),
             NullLogger<TransactionalEmailOutboxProcessor>.Instance);
@@ -287,6 +407,18 @@ public class TransactionalEmailTests
         "RLMAIL", "Alex", "Pickup & destination", "Midpoint", "Drop-off",
         DateTime.SpecifyKind(DateTime.UtcNow.AddDays(1), DateTimeKind.Utc), "UTC", "Sedan", 2, 1, 2, 8.5m,
         "PENDING_REVIEW", "PENDING_REVIEW", null);
+
+    private sealed class CapturingSesClient() : AmazonSimpleEmailServiceV2Client(new AnonymousAWSCredentials(), RegionEndpoint.USEast1)
+    {
+        public List<(SendEmailRequest Request, string Content)> Messages { get; } = [];
+
+        public override Task<SendEmailResponse> SendEmailAsync(SendEmailRequest request, CancellationToken cancellationToken = default)
+        {
+            var attachment = Assert.Single(request.Content.Simple.Attachments);
+            Messages.Add((request, Encoding.UTF8.GetString(attachment.RawContent.ToArray())));
+            return Task.FromResult(new SendEmailResponse { MessageId = "ses-message-id" });
+        }
+    }
 
     private sealed class FakeTransactionalEmailSender : ITransactionalEmailSender
     {

@@ -42,24 +42,24 @@ public class BookingsController(ApplicationDbContext db, BookingEmailNotificatio
         var session = await FindSessionAsync(cancellationToken);
         if (session is null) return Unauthorized(new { message = "Please sign in to view your receipts." });
         var receipts = await db.PaymentReceipts.AsNoTracking()
-            .Where(x => x.Booking.CustomerId == session.CustomerId)
+            .Where(x => x.Booking.CustomerId == session.CustomerId && x.Booking.Status == "COMPLETED" && x.Booking.ActualAmountDollars != null)
             .OrderByDescending(x => x.IssuedAtUtc)
-            .Select(x => new { x.Booking.BookingReference, x.IssuedAtUtc })
+            .Select(x => new { x.Booking.BookingReference, x.IssuedAtUtc, HasHtmlReceipt = x.HtmlContent != null })
             .ToListAsync(cancellationToken);
         return Ok(receipts);
     }
 
-    [HttpGet("{bookingReference}/receipt")]
+    [HttpGet("{bookingReference}/receipt/html")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-    public async Task<IActionResult> GetMyReceipt(string bookingReference, CancellationToken cancellationToken)
+    public async Task<IActionResult> GetMyReceiptHtml(string bookingReference, bool download, CancellationToken cancellationToken)
     {
         var session = await FindSessionAsync(cancellationToken);
         if (session is null) return Unauthorized(new { message = "Please sign in to view your receipt." });
-        var image = await db.PaymentReceipts.AsNoTracking()
-            .Where(x => x.Booking.CustomerId == session.CustomerId && x.Booking.BookingReference == bookingReference)
-            .Select(x => x.ImageSvg).SingleOrDefaultAsync(cancellationToken);
-        if (image is null) return NotFound(new { message = "Receipt not found." });
-        return File(System.Text.Encoding.UTF8.GetBytes(image), "image/svg+xml", $"receipt-{bookingReference}.svg");
+        var html = await db.PaymentReceipts.AsNoTracking()
+            .Where(x => x.Booking.CustomerId == session.CustomerId && x.Booking.BookingReference == bookingReference && x.Booking.Status == "COMPLETED" && x.Booking.ActualAmountDollars != null)
+            .Select(x => x.HtmlContent).SingleOrDefaultAsync(cancellationToken);
+        if (html is null) return NotFound(new { message = "An HTML receipt is not available." });
+        return ReceiptHtmlResponse.Create(Response, html, bookingReference, download);
     }
 
     [HttpGet("{bookingReference}")]

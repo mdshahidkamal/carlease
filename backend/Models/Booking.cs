@@ -16,7 +16,8 @@ public class Booking
     public double? DropoffLatitude { get; set; }
     public double? DropoffLongitude { get; set; }
     public decimal? EstimatedDistanceMiles { get; set; }
-    public decimal EstimatedAmountDollars { get; set; }
+    public decimal? EstimatedAmountDollars { get; set; }
+    public decimal? ActualAmountDollars { get; set; }
     public DateTime PickupDateTime { get; set; }
     public string? PickupTimeZoneId { get; set; }
     public string? PaymentMethod { get; set; }

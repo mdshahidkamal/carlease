@@ -39,6 +39,7 @@ CREATE TABLE "Bookings" (
 	"DropoffLongitude" double precision,
 	"EstimatedDistance_Miles" numeric(12,2),
 	"EstimatedAmount_Dollars" numeric(12,2) NOT NULL DEFAULT 0,
+	"ActualAmount_Dollars" numeric(12,2) CONSTRAINT "CK_Bookings_ActualAmount_Dollars" CHECK ("ActualAmount_Dollars" IS NULL OR "ActualAmount_Dollars" > 0),
 	"PickupDateTime" timestamp with time zone NOT NULL,
 	"PaymentMethod" varchar(20) CONSTRAINT "CK_Bookings_PaymentMethod" CHECK ("PaymentMethod" IS NULL OR "PaymentMethod" IN ('CASH', 'ZELLE', 'CREDIT_CARD')),
 	"VehicleType" text NOT NULL,

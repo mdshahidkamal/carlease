@@ -44,6 +44,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         booking.Property(x => x.PickupTimeZoneId).HasMaxLength(100);
         booking.Property(x => x.EstimatedDistanceMiles).HasColumnName("EstimatedDistance_Miles").HasPrecision(12, 2);
         booking.Property(x => x.EstimatedAmountDollars).HasColumnName("EstimatedAmount_Dollars").HasPrecision(12, 2);
+        booking.Property(x => x.ActualAmountDollars).HasColumnName("ActualAmount_Dollars").HasPrecision(12, 2);
         booking.HasIndex(x => x.CustomerId);
         booking.HasOne(x => x.Customer)
             .WithMany(x => x.Bookings)

@@ -51,8 +51,8 @@ public class AdminDashboardController(ApplicationDbContext db, AdminAccountServi
         await foreach (var booking in created.AsAsyncEnumerable().WithCancellation(cancellationToken))
         {
             bookings++;
-            if (booking.Status is BookingStatuses.PendingReview or BookingStatuses.Confirmed or "ACTIVE" or "COMPLETED")
-                bookingEstimates += booking.EstimatedAmountDollars;
+            if (booking.EstimatedAmountDollars is decimal estimate && booking.Status is BookingStatuses.PendingReview or BookingStatuses.Confirmed or "ACTIVE" or "COMPLETED")
+                bookingEstimates += estimate;
         }
         var pickups = 0;
         var revenue = 0m;
@@ -62,7 +62,7 @@ public class AdminDashboardController(ApplicationDbContext db, AdminAccountServi
         await foreach (var booking in scheduled.AsAsyncEnumerable().WithCancellation(cancellationToken))
         {
             pickups++;
-            if (booking.Status is "CONFIRMED" or "ACTIVE" or "COMPLETED") revenue += booking.EstimatedAmountDollars;
+            if (booking.EstimatedAmountDollars is decimal estimate && booking.Status is "CONFIRMED" or "ACTIVE" or "COMPLETED") revenue += estimate;
         }
         return Ok(new AdminOperationalSummary(bookings, pickups, revenue, bookingEstimates));
     }
@@ -90,7 +90,7 @@ public class AdminDashboardController(ApplicationDbContext db, AdminAccountServi
             select new AdminBooking(booking.BookingReference, booking.Customer.CustomerName,
                 booking.Customer.Phone, booking.PickupDateTime, booking.Pickup, booking.Via, booking.Dropoff,
                 booking.VehicleType, booking.Status, booking.PassengerCount, booking.BaggageCount, booking.Preferences, booking.PaymentMethod)
-                { CompletedAtUtc = completion.CompletedAtUtc }).ToListAsync(cancellationToken);
+                { CompletedAtUtc = completion.CompletedAtUtc, ActualAmountDollars = booking.ActualAmountDollars, EstimatedAmountDollars = booking.EstimatedAmountDollars, HasHtmlReceipt = db.PaymentReceipts.Any(receipt => receipt.BookingId == booking.Id && receipt.HtmlContent != null) }).ToListAsync(cancellationToken);
         return Ok(bookings);
     }
 
@@ -105,7 +105,8 @@ public class AdminDashboardController(ApplicationDbContext db, AdminAccountServi
             .ThenBy(booking => booking.BookingReference)
             .Select(booking => new AdminBooking(booking.BookingReference, booking.Customer.CustomerName,
                 booking.Customer.Phone, booking.PickupDateTime, booking.Pickup, booking.Via, booking.Dropoff,
-                booking.VehicleType, booking.Status, booking.PassengerCount, booking.BaggageCount, booking.Preferences, booking.PaymentMethod))
+                booking.VehicleType, booking.Status, booking.PassengerCount, booking.BaggageCount, booking.Preferences, booking.PaymentMethod)
+                { EstimatedAmountDollars = booking.EstimatedAmountDollars })
             .ToListAsync(cancellationToken);
         return Ok(bookings);
     }
@@ -147,13 +148,8 @@ public class AdminDashboardController(ApplicationDbContext db, AdminAccountServi
             _ => false
         };
         if (!allowed) return BadRequest(new { message = "This booking status transition is not allowed." });
-        if (request.Status == "COMPLETED" && (request.Payment is null ||
-            request.Payment.AmountDollars <= 0 || request.Payment.AmountDollars > 9999999999.99m ||
-            decimal.Round(request.Payment.AmountDollars, 2) != request.Payment.AmountDollars ||
-            !PaymentMethods.IsValid(request.Payment.Method)))
-            return BadRequest(new { message = "Confirm the amount received and payment method before completing the ride." });
-        if (request.Status != "COMPLETED" && request.Payment is not null)
-            return BadRequest(new { message = "Payment confirmation is only accepted when completing a ride." });
+        if (request.Payment is not null)
+            return BadRequest(new { message = "Record payment from the completed ride details." });
 
         var bookingId = await db.Bookings.AsNoTracking().Where(booking => booking.BookingReference == bookingReference)
             .Select(booking => (Guid?)booking.Id).SingleOrDefaultAsync(cancellationToken);
@@ -166,19 +162,6 @@ public class AdminDashboardController(ApplicationDbContext db, AdminAccountServi
         if (updated != 1) return Conflict(new { message = "The booking status has changed. Refresh and try again." });
         var booking = await db.Bookings.AsNoTracking().Include(item => item.Customer)
             .SingleAsync(item => item.Id == bookingId.Value, cancellationToken);
-        if (request.Payment is { } payment)
-        {
-            var receipt = new PaymentReceipt
-            {
-                BookingId = booking.Id,
-                PaidAmountDollars = payment.AmountDollars,
-                PaymentMethod = payment.Method,
-                IssuedAtUtc = DateTime.UtcNow,
-                IssuedByAdminId = session.AdminLoginId
-            };
-            receipt.ImageSvg = PaymentReceiptImage.Create(booking, receipt.Id, receipt.PaidAmountDollars, receipt.PaymentMethod, receipt.IssuedAtUtc);
-            db.PaymentReceipts.Add(receipt);
-        }
         db.BookingStatusHistories.Add(new BookingStatusHistory
         {
             BookingId = bookingId.Value,
@@ -195,6 +178,65 @@ public class AdminDashboardController(ApplicationDbContext db, AdminAccountServi
         return NoContent();
     }
 
+    [HttpGet("bookings/{bookingReference}/receipt/html")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> GetPaymentReceiptHtml(string bookingReference, bool download, CancellationToken cancellationToken)
+    {
+        if (!AdminAccess.IsAvailable(environment, HttpContext)) return NotFound();
+        var html = await db.PaymentReceipts.AsNoTracking()
+            .Where(item => item.Booking.BookingReference == bookingReference && item.Booking.Status == "COMPLETED" && item.Booking.ActualAmountDollars != null)
+            .Select(item => item.HtmlContent).SingleOrDefaultAsync(cancellationToken);
+        if (html is null) return NotFound(new { message = "An HTML receipt is not available. Save the payment to generate one." });
+        return ReceiptHtmlResponse.Create(Response, html, bookingReference, download);
+    }
+
+    [HttpPut("bookings/{bookingReference}/payment")]
+    [Consumes("application/json")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> UpdatePayment(string bookingReference, UpdateCompletedPayment request, CancellationToken cancellationToken)
+    {
+        if (!AdminAccess.IsAvailable(environment, HttpContext)) return NotFound();
+        if (Request.Headers["X-Admin-Request"] != "booking-payment" || !IsTrustedOrigin())
+            return BadRequest(new { message = "A trusted admin request is required." });
+        if (!Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var sessionId)) return Unauthorized();
+        var session = await accounts.FindSessionAsync(sessionId, cancellationToken);
+        if (session is null || session.AdminLogin.MustChangePassword) return Unauthorized();
+        if (request.AmountDollars <= 0 || request.AmountDollars > 9999999999.99m ||
+            decimal.Round(request.AmountDollars, 2) != request.AmountDollars || !PaymentMethods.IsValid(request.Method))
+            return BadRequest(new { message = "Enter a valid amount received and payment method." });
+
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var updated = await db.Bookings.Where(booking => booking.BookingReference == bookingReference && booking.Status == "COMPLETED" &&
+                booking.ActualAmountDollars == request.ExpectedActualAmountDollars && booking.PaymentMethod == request.ExpectedPaymentMethod)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(booking => booking.ActualAmountDollars, request.AmountDollars)
+                .SetProperty(booking => booking.PaymentMethod, request.Method), cancellationToken);
+        if (updated != 1)
+        {
+            if (!await db.Bookings.AnyAsync(booking => booking.BookingReference == bookingReference, cancellationToken))
+                return NotFound(new { message = "Booking not found." });
+            return Conflict(new { message = "The booking is not completed or its payment changed. Refresh and try again." });
+        }
+
+        var booking = await db.Bookings.AsNoTracking().Include(item => item.Customer)
+            .SingleAsync(item => item.BookingReference == bookingReference, cancellationToken);
+        var receipt = await db.PaymentReceipts.SingleOrDefaultAsync(item => item.BookingId == booking.Id, cancellationToken);
+        if (receipt is null)
+        {
+            receipt = new PaymentReceipt { BookingId = booking.Id };
+            db.PaymentReceipts.Add(receipt);
+        }
+        receipt.PaidAmountDollars = booking.ActualAmountDollars!.Value;
+        receipt.PaymentMethod = request.Method;
+        receipt.IssuedAtUtc = DateTime.UtcNow;
+        receipt.IssuedByAdminId = session.AdminLoginId;
+        receipt.HtmlContent = PaymentReceiptTemplate.RenderWeb(booking, receipt);
+        var emailQueued = await emailNotifications.EnqueuePaymentReceiptAsync(db, booking, receipt, cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return Ok(new { emailQueued, receiptHtml = receipt.HtmlContent, hasHtmlReceipt = true });
+    }
+
     private bool IsTrustedOrigin() => AdminAccess.IsTrustedOrigin(environment, HttpContext, configuration);
 }
 
@@ -204,6 +246,9 @@ public record AdminBooking(string BookingReference, string CustomerName, string 
     string Pickup, string? Via, string Dropoff, string VehicleType, string Status, int PassengerCount, int BaggageCount, string? Preferences, string? PaymentMethod)
 {
     public DateTime? CompletedAtUtc { get; init; }
+    public decimal? ActualAmountDollars { get; init; }
+    public decimal? EstimatedAmountDollars { get; init; }
+    public bool HasHtmlReceipt { get; init; }
 }
 public record FailedEmailNotification(Guid Id, string BookingReference, string EventType, string MaskedRecipient,
     int AttemptCount, string? LastError, DateTime CreatedAtUtc);
@@ -214,3 +259,4 @@ public record UpdateAdminBookingStatus(string ExpectedStatus, string Status)
     public ConfirmedPayment? Payment { get; init; }
 }
 public record ConfirmedPayment(decimal AmountDollars, string Method);
+public record UpdateCompletedPayment(decimal AmountDollars, string Method, decimal? ExpectedActualAmountDollars, string? ExpectedPaymentMethod);

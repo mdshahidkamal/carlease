@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { authApiBaseUrl } from '../auth/api'
 import VehicleMaster from './VehicleMaster'
-import { isPaymentMethod, paymentMethodLabel } from './paymentMethod'
+import { isPaymentMethod, paymentMethodLabel, paymentMethods } from './paymentMethod'
 import type { PaymentMethod } from './paymentMethod'
 import './AdminPage.css'
 
@@ -9,7 +9,7 @@ type Status = 'PENDING_REVIEW' | 'CONFIRMED' | 'ACTIVE' | 'REJECTED' | 'COMPLETE
 type CountStatus = 'PENDING_REVIEW' | 'CONFIRMED' | 'ACTIVE'
 type BookingCounts = Record<CountStatus, number>
 type OperationalSummary = { bookings: number; pickups: number; estimatedRevenueDollars: number; newBookingEstimatesDollars: number }
-type Booking = { bookingReference: string; customerName: string; phone: string; pickupDateTime: string; completedAtUtc: string | null; pickup: string; via: string | null; dropoff: string; vehicleType: string; status: string; passengerCount: number; baggageCount: number; preferences: string | null; paymentMethod: PaymentMethod | null }
+type Booking = { bookingReference: string; customerName: string; phone: string; pickupDateTime: string; completedAtUtc: string | null; pickup: string; via: string | null; dropoff: string; vehicleType: string; status: string; passengerCount: number; baggageCount: number; preferences: string | null; paymentMethod: PaymentMethod | null; actualAmountDollars: number | null; estimatedAmountDollars?: number | null; hasHtmlReceipt?: boolean }
 type BookingAction = { status: 'CONFIRMED' | 'REJECTED' | 'ACTIVE' | 'COMPLETED'; label: string; icon: IconName; color: string }
 type IconName = 'menu' | 'dashboard' | 'car' | 'chart' | 'user' | 'users' | 'clock' | 'settings' | 'calendar' | 'checkCalendar' | 'play' | 'pin' | 'money' | 'search' | 'reset' | 'eye' | 'close' | 'check' | 'layers' | 'chevron'
 
@@ -39,7 +39,10 @@ function isBooking(value: unknown): value is Booking {
     'vehicleType' in value && typeof value.vehicleType === 'string' && 'status' in value && typeof value.status === 'string' &&
     'passengerCount' in value && typeof value.passengerCount === 'number' && 'baggageCount' in value && typeof value.baggageCount === 'number' &&
     'preferences' in value && (typeof value.preferences === 'string' || value.preferences === null) &&
-    'paymentMethod' in value && (value.paymentMethod === null || isPaymentMethod(value.paymentMethod))
+    'paymentMethod' in value && (value.paymentMethod === null || isPaymentMethod(value.paymentMethod)) &&
+    'actualAmountDollars' in value && (value.actualAmountDollars === null || (typeof value.actualAmountDollars === 'number' && Number.isFinite(value.actualAmountDollars) && value.actualAmountDollars > 0)) &&
+    (!('hasHtmlReceipt' in value) || typeof value.hasHtmlReceipt === 'boolean') &&
+    (!('estimatedAmountDollars' in value) || value.estimatedAmountDollars === null || (typeof value.estimatedAmountDollars === 'number' && Number.isFinite(value.estimatedAmountDollars) && value.estimatedAmountDollars >= 0))
 }
 const statusLinks: { label: string; status: Status | 'ALL' }[] = [
   { label: 'All Bookings', status: 'ALL' }, { label: 'Pending Review', status: 'PENDING_REVIEW' }, { label: 'Confirmed', status: 'CONFIRMED' }, { label: 'Active', status: 'ACTIVE' }, { label: 'Rejected', status: 'REJECTED' }, { label: 'Completed Rides', status: 'COMPLETED' },
@@ -61,6 +64,11 @@ export default function AdminPage({ canChangeStatus }: { canChangeStatus: boolea
   const [vehicle, setVehicle] = useState('')
   const [filters, setFilters] = useState({ search: '', fromDate: '', toDate: '', vehicle: '' })
   const [selected, setSelected] = useState<Booking | null>(null)
+  const [paymentAmount, setPaymentAmount] = useState('')
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | ''>('')
+  const [paymentError, setPaymentError] = useState('')
+  const [paymentMessage, setPaymentMessage] = useState('')
+  const [receiptHtml, setReceiptHtml] = useState<{ url: string; fileName: string } | null>(null)
   const [counts, setCounts] = useState<BookingCounts | null>(null)
   const [countError, setCountError] = useState('')
   const [countAttempt, setCountAttempt] = useState(0)
@@ -76,6 +84,8 @@ export default function AdminPage({ canChangeStatus }: { canChangeStatus: boolea
   const actionInFlight = useRef(false)
   const dialog = useRef<HTMLDialogElement>(null)
   const actionsForStatus = (bookingStatus: string) => canChangeStatus ? bookingActionsForStatus(bookingStatus) : []
+
+  useEffect(() => () => { if (receiptHtml) URL.revokeObjectURL(receiptHtml.url) }, [receiptHtml])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -167,25 +177,13 @@ export default function AdminPage({ canChangeStatus }: { canChangeStatus: boolea
   function reset() { setVehicleMaster(false); clearFilters(); setStatus('ALL'); setMobileStatus('ALL'); setMobileMenu(null); setSidebarOpen(false) }
   function selectStatus(next: Status | 'ALL') { setVehicleMaster(false); clearFilters(); setStatus(next); setMobileStatus(next); setMobileMenu(null); setSidebarOpen(false); if (next === 'COMPLETED') { setCompletedBookings(null); setCompletedError(''); setCompletedAttempt((attempt) => attempt + 1) } }
   function selectMobileStatus(next: Status | 'ALL') { selectStatus(next) }
-  function showDetails(booking: Booking) { setSelected(booking); dialog.current?.showModal() }
+  function showDetails(booking: Booking) {
+    setSelected(booking); setPaymentAmount((booking.actualAmountDollars ?? booking.estimatedAmountDollars)?.toFixed(2) ?? ''); setPaymentMethod(booking.paymentMethod ?? '')
+    setPaymentError(''); setPaymentMessage(''); setReceiptHtml(null); dialog.current?.showModal()
+  }
   async function updateStatus(booking: Booking, action: BookingAction) {
     if (actionInFlight.current) return
-    let payment: { amountDollars: number; method: PaymentMethod } | undefined
-    if (action.status === 'COMPLETED') {
-      const amount = window.prompt('Enter the amount actually received in USD. Do not enter an estimate.')
-      if (amount === null) return
-      if (!/^(?:0|[1-9]\d{0,9})(?:\.\d{1,2})?$/.test(amount.trim()) || Number(amount) <= 0 || Number(amount) > 9999999999.99) {
-        setActionError('Enter a valid amount received, with at most two decimal places.')
-        return
-      }
-      const method = window.prompt('Enter the payment method received: Cash, Zelle, or Credit Card.')
-      if (method === null) return
-      const methods: Record<string, PaymentMethod> = { cash: 'CASH', zelle: 'ZELLE', 'credit card': 'CREDIT_CARD' }
-      const selectedMethod = methods[method.trim().toLowerCase()]
-      if (!selectedMethod) { setActionError('Enter Cash, Zelle, or Credit Card as the payment method.'); return }
-      payment = { amountDollars: Number(amount), method: selectedMethod }
-      if (!window.confirm(`Confirm that $${payment.amountDollars.toFixed(2)} was received by ${method.trim()} for booking ${booking.bookingReference}. This will complete the ride and issue a payment receipt.`)) return
-    } else if (!window.confirm(`${action.label} booking ${booking.bookingReference}? This changes its status in the database.`)) return
+    if (!window.confirm(`${action.label} booking ${booking.bookingReference}? This changes its status in the database.`)) return
     actionInFlight.current = true
     setUpdating(true)
     setActionError('')
@@ -193,7 +191,7 @@ export default function AdminPage({ canChangeStatus }: { canChangeStatus: boolea
     try {
       const response = await fetch(`${authApiBaseUrl}/api/admin/dashboard/bookings/${encodeURIComponent(booking.bookingReference)}/status`, {
         method: 'PUT', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-Admin-Request': 'booking-status' },
-        body: JSON.stringify({ expectedStatus: booking.status, status: action.status, payment }),
+        body: JSON.stringify({ expectedStatus: booking.status, status: action.status }),
       })
       if (!response.ok) {
         if (response.status === 409) throw new Error('The booking status changed elsewhere. The grid has been refreshed.')
@@ -210,6 +208,41 @@ export default function AdminPage({ canChangeStatus }: { canChangeStatus: boolea
       actionInFlight.current = false
       setUpdating(false)
     }
+  }
+  async function savePayment(booking: Booking) {
+    if (actionInFlight.current) return
+    const amount = paymentAmount.trim()
+    if (!/^(?:0|[1-9]\d{0,9})(?:\.\d{1,2})?$/.test(amount) || Number(amount) <= 0 || Number(amount) > 9999999999.99 || !isPaymentMethod(paymentMethod)) {
+      setPaymentError('Enter a valid amount received and select a payment type.'); return
+    }
+    actionInFlight.current = true; setUpdating(true); setPaymentError(''); setPaymentMessage(''); setReceiptHtml(null)
+    try {
+      const response = await fetch(`${authApiBaseUrl}/api/admin/dashboard/bookings/${encodeURIComponent(booking.bookingReference)}/payment`, {
+        method: 'PUT', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-Admin-Request': 'booking-payment' },
+        body: JSON.stringify({ amountDollars: Number(amount), method: paymentMethod, expectedActualAmountDollars: booking.actualAmountDollars, expectedPaymentMethod: booking.paymentMethod }),
+      })
+      if (!response.ok) {
+        if (response.status === 409) throw new Error('The booking changed elsewhere. Close and refresh the list before trying again.')
+        throw adminError(response, 'Could not save payment')
+      }
+      const result: unknown = await response.json().catch(() => { throw new Error('Payment may have been saved, but the server response was invalid. Refresh before retrying.') })
+      if (!result || typeof result !== 'object' || !('emailQueued' in result) || typeof result.emailQueued !== 'boolean' || !('hasHtmlReceipt' in result) || result.hasHtmlReceipt !== true) throw new Error('Payment may have been saved, but the server response was invalid. Refresh before retrying.')
+      const updated = { ...booking, actualAmountDollars: Number(amount), paymentMethod, hasHtmlReceipt: true }
+      setSelected(updated)
+      setCompletedBookings((current) => current?.map((item) => item.bookingReference === booking.bookingReference ? updated : item) ?? null)
+      setPaymentMessage(result.emailQueued ? 'Payment saved. The receipt email is queued for delivery.' : 'Payment saved, but the receipt email was not queued. Check the customer email and notification settings.')
+      try {
+        if (!('receiptHtml' in result) || typeof result.receiptHtml !== 'string' || !result.receiptHtml.trim()) throw new Error('Missing HTML receipt.')
+        const fileName = `receipt-${booking.bookingReference}.html`
+        const url = URL.createObjectURL(new Blob([result.receiptHtml], { type: 'text/html;charset=utf-8' }))
+        setReceiptHtml({ url, fileName })
+        const link = document.createElement('a'); link.href = url; link.download = fileName; link.click()
+      } catch {
+        setPaymentError('Payment was saved, but the HTML download could not be started. Use the receipt link below.')
+      }
+    } catch (error: unknown) {
+      setPaymentError(`${error instanceof Error ? error.message : 'Could not save payment.'} Check the completed rides list before retrying.`)
+    } finally { actionInFlight.current = false; setUpdating(false) }
   }
   const navigation: { name: string; icon: IconName }[] = [{ name: 'Reports', icon: 'chart' }, { name: 'Drivers', icon: 'user' }, { name: 'Vehicles', icon: 'car' }, { name: 'Customers', icon: 'users' }, { name: 'Audit Logs', icon: 'clock' }, { name: 'Settings', icon: 'settings' }]
   return <div className="admin-shell">
@@ -255,6 +288,7 @@ export default function AdminPage({ canChangeStatus }: { canChangeStatus: boolea
           {mobileBookings?.map((booking) => <article className="admin-booking-card" key={booking.bookingReference}><div className="admin-card-heading"><button className="admin-booking-link" type="button" onClick={() => showDetails(booking)}>{booking.bookingReference}</button><span className={`admin-status status-${booking.status.toLowerCase()}`}>{statusLabel(booking.status)}</span></div><p className="admin-card-customer"><strong>{booking.customerName}</strong><br />{booking.phone}</p><div className="admin-card-details"><p><Icon name="calendar" /> {formatDate(booking.pickupDateTime)} · {formatTime(booking.pickupDateTime)}</p>{booking.completedAtUtc && <p><Icon name="checkCalendar" /> Completed: {formatDate(booking.completedAtUtc)} · {formatTime(booking.completedAtUtc)}</p>}<p><Icon name="pin" /> <span><strong>Pickup:</strong> {booking.pickup}<br />{booking.via && <><strong>Via:</strong> {booking.via}<br /></>}<strong>Drop-off:</strong> {booking.dropoff}</span></p><p><Icon name="car" /> {booking.vehicleType}</p><p><Icon name="money" /> Payment: {paymentMethodLabel(booking.paymentMethod)}</p></div>{actionsForStatus(booking.status).length > 0 && <div className="admin-card-actions">{actionsForStatus(booking.status).map((action) => <button key={action.status} type="button" className={`admin-card-action ${action.color}`} disabled={updating} onClick={() => void updateStatus(booking, action)}>{action.status === 'REJECTED' ? 'Reject' : action.status === 'COMPLETED' ? 'Complete Ride' : action.label}</button>)}</div>}</article>)}
 </section>
         <div className="admin-bottom"><section className="admin-panel" aria-busy={!summary && !summaryError}><div className="admin-panel-title"><h2><Icon name="calendar" /> Today's Operational Summary</h2></div><div className="admin-summary"><div><Icon name="car" /><span>Today's Bookings<strong>{summary?.bookings ?? '—'}</strong></span></div><div><Icon name="pin" /><span>Today's Pickups<strong>{summary?.pickups ?? '—'}</strong></span></div><div><Icon name="money" /><span>Today's booking estimates<strong>{summary ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(summary.newBookingEstimatesDollars) : '—'}</strong></span></div><div><Icon name="money" /><span>Today's pickup revenue estimate<strong>{summary ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(summary.estimatedRevenueDollars) : '—'}</strong></span></div></div><p className="admin-helper">Local day: booking estimates include pending, confirmed, active and completed bookings created today, including future pickups. Pickup revenue includes confirmed, active and completed pickups today. Estimates are not payments.</p>{summaryError && <p className="admin-count-error" role="alert">{summaryError} <button type="button" onClick={() => { setSummaryError(''); setSummaryAttempt((attempt) => attempt + 1) }}>Retry</button></p>}</section></div>
+        <p className="admin-helper">Summary amounts exclude bookings without a stored estimate.</p>
         </>}
       </main>
       <div className="admin-mobile-navigation">
@@ -263,6 +297,22 @@ export default function AdminPage({ canChangeStatus }: { canChangeStatus: boolea
         <nav className="admin-mobile-bottom" aria-label="Mobile navigation"><button type="button" onClick={reset}><Icon name="dashboard" />Dashboard</button><button type="button" aria-expanded={mobileMenu === 'rides'} aria-controls="admin-mobile-rides" onClick={() => setMobileMenu(mobileMenu === 'rides' ? null : 'rides')}><Icon name="car" />Rides</button><button type="button" disabled title="Drivers page coming soon"><Icon name="users" />Drivers</button><button type="button" aria-expanded={mobileMenu === 'more'} aria-controls="admin-mobile-more" onClick={() => setMobileMenu(mobileMenu === 'more' ? null : 'more')}><Icon name="menu" />More</button></nav>
       </div>
     </div>
-    <dialog ref={dialog} className="admin-dialog" aria-labelledby="admin-dialog-title" onClose={() => setSelected(null)}>{selected && <><div className="admin-dialog-heading"><h2 id="admin-dialog-title">Booking {selected.bookingReference}</h2><button type="button" aria-label="Close booking details" onClick={() => dialog.current?.close()}><Icon name="close" /></button></div><dl><div><dt>Customer</dt><dd>{selected.customerName} · {selected.phone}</dd></div><div><dt>Pickup</dt><dd>{formatDate(selected.pickupDateTime)} at {formatTime(selected.pickupDateTime)}</dd></div><div><dt>From</dt><dd>{selected.pickup}</dd></div>{selected.via && <div><dt>Via</dt><dd>{selected.via}</dd></div>}<div><dt>To</dt><dd>{selected.dropoff}</dd></div><div><dt>Vehicle</dt><dd>{selected.vehicleType}</dd></div><div><dt>Payment type</dt><dd>{paymentMethodLabel(selected.paymentMethod)}</dd></div><div><dt>Passengers</dt><dd>{selected.passengerCount}</dd></div><div><dt>Bags</dt><dd>{selected.baggageCount}</dd></div><div><dt>Preferences</dt><dd>{selected.preferences || 'None'}</dd></div><div><dt>Status</dt><dd>{statusLabel(selected.status)}</dd></div></dl><button type="button" className="admin-reset" onClick={() => dialog.current?.close()}>Close</button></>}</dialog>
+    <dialog ref={dialog} className="admin-dialog" aria-labelledby="admin-dialog-title" onCancel={(event) => { if (updating) event.preventDefault() }} onClose={() => { setSelected(null); setReceiptHtml(null) }}>{selected && <>
+      <div className="admin-dialog-heading"><h2 id="admin-dialog-title">Booking {selected.bookingReference}</h2><button type="button" disabled={updating} aria-label="Close booking details" onClick={() => dialog.current?.close()}><Icon name="close" /></button></div>
+      <dl><div><dt>Customer</dt><dd>{selected.customerName} · {selected.phone}</dd></div><div><dt>Pickup</dt><dd>{formatDate(selected.pickupDateTime)} at {formatTime(selected.pickupDateTime)}</dd></div><div><dt>From</dt><dd>{selected.pickup}</dd></div>{selected.via && <div><dt>Via</dt><dd>{selected.via}</dd></div>}<div><dt>To</dt><dd>{selected.dropoff}</dd></div><div><dt>Vehicle</dt><dd>{selected.vehicleType}</dd></div><div><dt>Payment type</dt><dd>{paymentMethodLabel(selected.paymentMethod)}</dd></div><div><dt>Passengers</dt><dd>{selected.passengerCount}</dd></div><div><dt>Bags</dt><dd>{selected.baggageCount}</dd></div><div><dt>Preferences</dt><dd>{selected.preferences || 'None'}</dd></div><div><dt>Status</dt><dd>{statusLabel(selected.status)}</dd></div></dl>
+      {selected.status === 'COMPLETED' && canChangeStatus && <form className="admin-payment-form" onSubmit={(event) => { event.preventDefault(); void savePayment(selected) }}>
+        <h3>Payment received</h3>
+        <label>Amount received (USD)<input type="text" inputMode="decimal" required value={paymentAmount} onChange={(event) => setPaymentAmount(event.target.value)} /></label>
+        {selected.actualAmountDollars === null && <p className="admin-helper">{selected.estimatedAmountDollars === undefined ? 'Estimate unavailable. Update and restart the API, or enter the amount actually received.' : selected.estimatedAmountDollars === null ? 'No estimate is available for this booking. Enter the amount actually received.' : 'Prefilled from the estimate. Confirm or change this to the amount actually received before saving.'}</p>}
+        <fieldset className="admin-payment-method"><legend>Payment type</legend><div>{paymentMethods.map((method) => <label key={method.value}><input type="radio" name="adminPaymentMethod" value={method.value} checked={paymentMethod === method.value} onChange={() => setPaymentMethod(method.value)} required />{method.label}</label>)}</div></fieldset>
+        {paymentError && <p className="admin-count-error" role="alert">{paymentError}</p>}
+        {paymentMessage && <p className="admin-action-message" role="status">{paymentMessage}</p>}
+        <button type="submit" className="admin-search-button" disabled={updating}>{updating ? 'Saving...' : 'Save payment'}</button>
+        {selected.actualAmountDollars !== null && selected.hasHtmlReceipt && <p><a href={`${authApiBaseUrl}/api/admin/dashboard/bookings/${encodeURIComponent(selected.bookingReference)}/receipt/html`} target="_blank" rel="noopener noreferrer">View receipt (HTML)</a> · <a href={receiptHtml?.url ?? `${authApiBaseUrl}/api/admin/dashboard/bookings/${encodeURIComponent(selected.bookingReference)}/receipt/html?download=true`} download={receiptHtml?.fileName}>Download receipt (HTML)</a></p>}
+        {selected.actualAmountDollars !== null && !selected.hasHtmlReceipt && <p className="admin-helper">Save payment again to generate an HTML receipt. This may queue another email.</p>}
+        {selected.actualAmountDollars !== null && selected.hasHtmlReceipt && <p className="admin-helper">If the automatic download does not start, use the receipt link. Browser and device settings control where files are saved.</p>}
+      </form>}
+      <button type="button" className="admin-reset" disabled={updating} onClick={() => dialog.current?.close()}>Close</button>
+    </>}</dialog>
   </div>
 }

@@ -16,6 +16,7 @@ public sealed class SesTransactionalEmailSender(
         if (!MailAddress.TryCreate(configuredSender, out var senderAddress))
             throw new InvalidOperationException("Configure Auth:EmailFrom with a verified Amazon SES sender address.");
 
+        using var attachmentContent = email.Attachment is null ? null : new MemoryStream(email.Attachment.Content, writable: false);
         var result = await ses.SendEmailAsync(new SendEmailRequest
         {
             FromEmailAddress = $"{options.Value.FromDisplayName} <{senderAddress.Address}>",
@@ -30,7 +31,18 @@ public sealed class SesTransactionalEmailSender(
                     {
                         Html = new Content { Data = email.HtmlBody, Charset = "UTF-8" },
                         Text = new Content { Data = email.TextBody, Charset = "UTF-8" }
-                    }
+                    },
+                    Attachments = email.Attachment is null ? null :
+                    [
+                        new Amazon.SimpleEmailV2.Model.Attachment
+                        {
+                            FileName = email.Attachment.FileName,
+                            ContentType = email.Attachment.ContentType,
+                            ContentDisposition = "ATTACHMENT",
+                            ContentTransferEncoding = "BASE64",
+                            RawContent = attachmentContent
+                        }
+                    ]
                 }
             }
         }, cancellationToken);

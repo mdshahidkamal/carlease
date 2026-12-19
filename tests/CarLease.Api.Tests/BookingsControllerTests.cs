@@ -45,23 +45,38 @@ public class BookingsControllerTests
         await using var db = CreateDatabase(connection);
         var (controller, _, customer) = await CreateAuthenticatedController(db);
         var other = new Customer { CustomerName = "Other", Phone = "222" };
-        var own = new Booking { Customer = customer, BookingReference = "RLOWN", Status = "COMPLETED" };
-        var foreign = new Booking { Customer = other, BookingReference = "RLOTHER", Status = "COMPLETED" };
+        var own = new Booking { Customer = customer, BookingReference = "RLOWN", Status = "COMPLETED", ActualAmountDollars = 20m };
+        var foreign = new Booking { Customer = other, BookingReference = "RLOTHER", Status = "COMPLETED", ActualAmountDollars = 30m };
+        var unpaid = new Booking { Customer = customer, BookingReference = "RLUNPAID", Status = "COMPLETED" };
+        var active = new Booking { Customer = customer, BookingReference = "RLACTIVE", Status = "ACTIVE", ActualAmountDollars = 40m };
+        var legacy = new Booking { Customer = customer, BookingReference = "RLLEGACY", Status = "COMPLETED", ActualAmountDollars = 10m };
         var admin = new AdminLogin { Username = "admin", NormalizedUsername = "ADMIN" };
-        db.AddRange(own, foreign, admin);
+        db.AddRange(own, foreign, unpaid, active, legacy, admin);
         db.PaymentReceipts.AddRange(
-            new PaymentReceipt { Booking = own, PaidAmountDollars = 20, PaymentMethod = "CASH", IssuedAtUtc = DateTime.UtcNow, IssuedByAdminId = admin.Id, ImageSvg = "<svg>own</svg>" },
-            new PaymentReceipt { Booking = foreign, PaidAmountDollars = 30, PaymentMethod = "ZELLE", IssuedAtUtc = DateTime.UtcNow, IssuedByAdminId = admin.Id, ImageSvg = "<svg>other</svg>" });
+            new PaymentReceipt { Booking = own, PaidAmountDollars = 20, PaymentMethod = "CASH", IssuedAtUtc = DateTime.UtcNow, IssuedByAdminId = admin.Id, ImageSvg = "<svg>own</svg>", PdfContent = [1, 2, 3], HtmlContent = "<html>own</html>" },
+            new PaymentReceipt { Booking = foreign, PaidAmountDollars = 30, PaymentMethod = "ZELLE", IssuedAtUtc = DateTime.UtcNow, IssuedByAdminId = admin.Id, ImageSvg = "<svg>other</svg>", PdfContent = [4, 5, 6], HtmlContent = "<html>other</html>" },
+            new PaymentReceipt { Booking = unpaid, PaidAmountDollars = 20, PaymentMethod = "CASH", IssuedAtUtc = DateTime.UtcNow, IssuedByAdminId = admin.Id, ImageSvg = "<svg>unpaid</svg>", PdfContent = [7], HtmlContent = "<html>unpaid</html>" },
+            new PaymentReceipt { Booking = active, PaidAmountDollars = 40, PaymentMethod = "CASH", IssuedAtUtc = DateTime.UtcNow, IssuedByAdminId = admin.Id, ImageSvg = "<svg>active</svg>", PdfContent = [8], HtmlContent = "<html>active</html>" },
+            new PaymentReceipt { Booking = legacy, PaidAmountDollars = 10, PaymentMethod = "CASH", IssuedAtUtc = DateTime.UtcNow, IssuedByAdminId = admin.Id, ImageSvg = "<svg>legacy</svg>" });
         await db.SaveChangesAsync();
         var list = Assert.IsType<OkObjectResult>(await controller.GetMyReceipts(CancellationToken.None));
         var serialized = System.Text.Json.JsonSerializer.Serialize(list.Value);
         Assert.Contains("RLOWN", serialized);
         Assert.DoesNotContain("RLOTHER", serialized);
-        var result = Assert.IsType<FileContentResult>(await controller.GetMyReceipt("RLOWN", CancellationToken.None));
-        Assert.Contains("own", System.Text.Encoding.UTF8.GetString(result.FileContents));
-        Assert.IsType<NotFoundObjectResult>(await controller.GetMyReceipt("RLOTHER", CancellationToken.None));
+        Assert.DoesNotContain("RLUNPAID", serialized);
+        Assert.DoesNotContain("RLACTIVE", serialized);
+        foreach (var reference in new[] { "RLUNPAID", "RLACTIVE" })
+            Assert.IsType<NotFoundObjectResult>(await controller.GetMyReceiptHtml(reference, false, CancellationToken.None));
+        var summaries = System.Text.Json.JsonSerializer.SerializeToElement(list.Value);
+        Assert.True(summaries.EnumerateArray().Single(item => item.GetProperty("BookingReference").GetString() == "RLOWN").GetProperty("HasHtmlReceipt").GetBoolean());
+        Assert.False(summaries.EnumerateArray().Single(item => item.GetProperty("BookingReference").GetString() == "RLLEGACY").GetProperty("HasHtmlReceipt").GetBoolean());
+        Assert.IsType<NotFoundObjectResult>(await controller.GetMyReceiptHtml("RLLEGACY", false, CancellationToken.None));
+        var html = Assert.IsType<FileContentResult>(await controller.GetMyReceiptHtml("RLOWN", true, CancellationToken.None));
+        Assert.Equal("receipt-RLOWN.html", html.FileDownloadName);
+        Assert.Equal("<html>own</html>", System.Text.Encoding.UTF8.GetString(html.FileContents));
+        Assert.IsType<NotFoundObjectResult>(await controller.GetMyReceiptHtml("RLOTHER", false, CancellationToken.None));
         controller.Request.Headers.Remove("Cookie");
-        Assert.IsType<UnauthorizedObjectResult>(await controller.GetMyReceipt("RLOWN", CancellationToken.None));
+        Assert.IsType<UnauthorizedObjectResult>(await controller.GetMyReceiptHtml("RLOWN", false, CancellationToken.None));
         Assert.IsType<UnauthorizedObjectResult>(await controller.GetMyReceipts(CancellationToken.None));
     }
 
@@ -219,6 +234,7 @@ public class BookingsControllerTests
         Assert.Null(detail.PaymentMethod);
         var completed = Assert.IsType<CustomerBookingDetails>(Assert.IsType<OkObjectResult>((await controller.GetMyBooking("RLCOMP", CancellationToken.None)).Result).Value);
         Assert.Equal("COMPLETED", completed.Status);
+        Assert.Null(completed.EstimatedAmountDollars);
         Assert.IsType<NotFoundObjectResult>((await controller.GetMyBooking("RLOTHR", CancellationToken.None)).Result);
         Assert.IsType<NotFoundObjectResult>((await controller.GetMyBooking("MISSING", CancellationToken.None)).Result);
     }

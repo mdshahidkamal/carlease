@@ -21,8 +21,32 @@ public sealed class BookingEmailTemplateService
         _ => throw new ArgumentOutOfRangeException(nameof(eventType), eventType, "Unknown booking email event type.")
     };
 
+    public string GetPaymentReceiptSubject(string bookingReference) =>
+        $"Royal Limo Service – Your Payment Receipt ({bookingReference})";
+
     public RenderedBookingEmail Render(string eventType, string payload)
     {
+        if (eventType == BookingEmailEventTypes.PaymentReceipt)
+        {
+            var receipt = JsonSerializer.Deserialize<PaymentReceiptEmailSnapshot>(payload, JsonOptions)
+                ?? throw new InvalidOperationException("The payment receipt email payload is empty.");
+            var receiptSubject = GetPaymentReceiptSubject(receipt.BookingReference);
+            var receiptContent = new EmailContentParts(receipt.CustomerName,
+                "Thank you for choosing Royal Limo Service.",
+                "Please find your payment receipt attached.",
+                "Thank you for riding with us.",
+                [("Booking Reference", receipt.BookingReference)]);
+            var attachment = !string.IsNullOrWhiteSpace(receipt.HtmlContent)
+                ? new TransactionalEmailAttachment("payment-receipt.html", "text/html", Encoding.UTF8.GetBytes(receipt.HtmlContent))
+                : receipt.PdfContent is { Length: > 0 }
+                    ? new TransactionalEmailAttachment("payment-receipt.pdf", "application/pdf", receipt.PdfContent)
+                    : !string.IsNullOrWhiteSpace(receipt.ImageSvg)
+                        ? new TransactionalEmailAttachment("payment-receipt.svg", "image/svg+xml", Encoding.UTF8.GetBytes(receipt.ImageSvg))
+                        : throw new InvalidOperationException("The payment receipt attachment is missing.");
+            return new RenderedBookingEmail(receiptSubject, BuildHtml(receiptSubject, receiptContent),
+                BuildText(receiptSubject, receiptContent), attachment);
+        }
+
         var booking = JsonSerializer.Deserialize<BookingEmailSnapshot>(payload, JsonOptions)
             ?? throw new InvalidOperationException("The booking email payload is empty.");
         var subject = GetSubject(eventType, booking);
@@ -239,6 +263,7 @@ public static class BookingEmailEventTypes
     public const string AdminConfirmed = "AdminConfirmed";
     public const string RideActivated = "RideActivated";
     public const string RideCompleted = "RideCompleted";
+    public const string PaymentReceipt = "PaymentReceipt";
 }
 
 public sealed record BookingEmailSnapshot(
@@ -258,4 +283,7 @@ public sealed record BookingEmailSnapshot(
     string CurrentStatus,
     string? RejectionReason);
 
-public sealed record RenderedBookingEmail(string Subject, string HtmlBody, string TextBody);
+public sealed record PaymentReceiptEmailSnapshot(string BookingReference, string CustomerName, string? ImageSvg = null, byte[]? PdfContent = null, string? HtmlContent = null);
+
+public sealed record RenderedBookingEmail(
+    string Subject, string HtmlBody, string TextBody, TransactionalEmailAttachment? Attachment = null);

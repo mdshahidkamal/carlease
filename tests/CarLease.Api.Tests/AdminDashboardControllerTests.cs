@@ -112,6 +112,23 @@ public class AdminDashboardControllerTests
     }
 
     [Fact]
+    public async Task GetOperationalSummary_ExcludesMissingEstimatesButCountsBookings()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = CreateDatabase(connection);
+        var start = new DateTime(2026, 12, 19, 0, 0, 0, DateTimeKind.Utc);
+        var customer = new Customer { CustomerName = "Example", Phone = "555" };
+        db.Bookings.AddRange(
+            new Booking { Customer = customer, BookingReference = "RLMISSING", CreatedAtUtc = start, PickupDateTime = start, Status = "CONFIRMED", EstimatedAmountDollars = null },
+            new Booking { Customer = customer, BookingReference = "RLKNOWN", CreatedAtUtc = start, PickupDateTime = start, Status = "CONFIRMED", EstimatedAmountDollars = 12.34m });
+        await db.SaveChangesAsync();
+
+        var result = await CreateController(db, "Development", IPAddress.Loopback).GetOperationalSummary(start, start.AddDays(1), CancellationToken.None);
+        Assert.Equal(new AdminOperationalSummary(2, 2, 12.34m, 12.34m), Assert.IsType<AdminOperationalSummary>(Assert.IsType<OkObjectResult>(result.Result).Value));
+    }
+
+    [Fact]
     public async Task GetOperationalSummary_ExcludesCancelledNewBookingEstimates()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
@@ -154,7 +171,7 @@ public class AdminDashboardControllerTests
         var customer = new Customer { CustomerName = "Example", Phone = "555" };
         var time = new DateTime(2026, 11, 25, 12, 0, 0, DateTimeKind.Utc);
         db.Bookings.AddRange(
-            new Booking { Customer = customer, BookingReference = "RLA", Pickup = "Origin", Via = "Stop", Dropoff = "Destination", PickupDateTime = time, VehicleType = "Sedan", Status = "PENDING_REVIEW", PassengerCount = 2, BaggageCount = 1, Preferences = "Child seat", PaymentMethod = PaymentMethods.Zelle },
+            new Booking { Customer = customer, BookingReference = "RLA", Pickup = "Origin", Via = "Stop", Dropoff = "Destination", PickupDateTime = time, VehicleType = "Sedan", Status = "PENDING_REVIEW", PassengerCount = 2, BaggageCount = 1, Preferences = "Child seat", PaymentMethod = PaymentMethods.Zelle, EstimatedAmountDollars = 64.25m },
             new Booking { Customer = customer, BookingReference = "RLF", PickupDateTime = time.AddDays(1), Status = "PENDING_REVIEW" },
             new Booking { Customer = customer, BookingReference = "RLG", PickupDateTime = time.AddDays(1), Status = "PENDING_REVIEW" },
             new Booking { Customer = customer, BookingReference = "RLB", PickupDateTime = time.AddDays(2), Status = "CONFIRMED" },
@@ -180,13 +197,16 @@ public class AdminDashboardControllerTests
         Assert.Equal(1, pending.BaggageCount);
         Assert.Equal("Child seat", pending.Preferences);
         Assert.Equal(PaymentMethods.Zelle, pending.PaymentMethod);
+        Assert.Equal(64.25m, pending.EstimatedAmountDollars);
         Assert.Null(bookings.Single(booking => booking.BookingReference == "RLF").PaymentMethod);
+        Assert.Null(bookings.Single(booking => booking.BookingReference == "RLF").EstimatedAmountDollars);
         var completedBooking = await db.Bookings.SingleAsync(booking => booking.BookingReference == "RLE");
         db.BookingStatusHistories.Add(new BookingStatusHistory { BookingId = completedBooking.Id, PreviousStatus = "ACTIVE", NewStatus = "COMPLETED", Reason = "ADMIN_STATUS_CHANGE", ChangedBy = "ADMIN:test", ChangedAtUtc = DateTime.UtcNow.AddMinutes(-1) });
         await db.SaveChangesAsync();
         var completed = await CreateController(db, "Development", IPAddress.Loopback).GetCompletedBookings(CancellationToken.None);
         var completedBookings = Assert.IsType<List<AdminBooking>>(Assert.IsType<OkObjectResult>(completed.Result).Value);
         Assert.Equal("RLE", Assert.Single(completedBookings).BookingReference);
+        Assert.Null(completedBookings[0].EstimatedAmountDollars);
         Assert.All(completedBookings, booking => Assert.Equal("COMPLETED", booking.Status));
     }
 
@@ -198,8 +218,8 @@ public class AdminDashboardControllerTests
         await using var db = CreateDatabase(connection);
         var now = DateTime.UtcNow;
         var customer = new Customer { CustomerName = "Example", Phone = "555" };
-        var newest = new Booking { Customer = customer, BookingReference = "RLNEW", Status = "COMPLETED", PickupDateTime = now.AddDays(-30), PaymentMethod = PaymentMethods.CreditCard };
-        var older = new Booking { Customer = customer, BookingReference = "RLOLD", Status = "COMPLETED", PickupDateTime = now };
+        var newest = new Booking { Customer = customer, BookingReference = "RLNEW", Status = "COMPLETED", PickupDateTime = now.AddDays(-30), PaymentMethod = PaymentMethods.CreditCard, EstimatedAmountDollars = 123.45m, ActualAmountDollars = 100m };
+        var older = new Booking { Customer = customer, BookingReference = "RLOLD", Status = "COMPLETED", PickupDateTime = now, EstimatedAmountDollars = 75.50m };
         var expired = new Booking { Customer = customer, BookingReference = "RLEXPIRED", Status = "COMPLETED" };
         var noHistory = new Booking { Customer = customer, BookingReference = "RLUNKNOWN", Status = "COMPLETED" };
         var notCompleted = new Booking { Customer = customer, BookingReference = "RLACTIVE", Status = "ACTIVE" };
@@ -219,6 +239,10 @@ public class AdminDashboardControllerTests
         Assert.Equal(now.AddDays(-6).AddHours(-23), bookings[1].CompletedAtUtc);
         Assert.Equal(PaymentMethods.CreditCard, bookings[0].PaymentMethod);
         Assert.Null(bookings[1].PaymentMethod);
+        Assert.Equal(123.45m, bookings[0].EstimatedAmountDollars);
+        Assert.Equal(100m, bookings[0].ActualAmountDollars);
+        Assert.Equal(75.50m, bookings[1].EstimatedAmountDollars);
+        Assert.Null(bookings[1].ActualAmountDollars);
     }
 
     [DisposablePostgresFact]
@@ -247,6 +271,35 @@ public class AdminDashboardControllerTests
         Assert.All(bookings, booking => Assert.NotNull(booking.CompletedAtUtc));
         Assert.Equal(PaymentMethods.Zelle, bookings[0].PaymentMethod);
         Assert.Null(bookings[1].PaymentMethod);
+
+        var admin = new AdminLogin { Username = "admin", NormalizedUsername = "ADMIN", MustChangePassword = false };
+        var session = new AdminSession { AdminLogin = admin, SecurityStamp = admin.SecurityStamp, ExpiresAtUtc = DateTime.UtcNow.AddHours(1) };
+        db.AdminSessions.Add(session);
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, "Development", IPAddress.Loopback);
+        controller.HttpContext.User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+            [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.NameIdentifier, session.Id.ToString())], AdminAuthController.Scheme));
+        controller.Request.Host = new HostString("localhost", 5292);
+        controller.Request.Headers.Origin = "http://localhost:5173";
+        controller.Request.Headers["X-Admin-Request"] = "booking-payment";
+        Assert.IsType<NotFoundObjectResult>(await controller.GetPaymentReceiptHtml("RLRECENT", false, CancellationToken.None));
+        Assert.IsType<OkObjectResult>(await controller.UpdatePayment("RLRECENT", new(35.50m, PaymentMethods.Cash, null, PaymentMethods.Zelle), CancellationToken.None));
+        Assert.IsType<OkObjectResult>(await controller.UpdatePayment("RLRECENT", new(35.50m, PaymentMethods.Cash, 35.50m, PaymentMethods.Cash), CancellationToken.None));
+        Assert.IsType<ConflictObjectResult>(await controller.UpdatePayment("RLRECENT", new(40m, PaymentMethods.Zelle, null, PaymentMethods.Zelle), CancellationToken.None));
+        var html = Assert.IsType<FileContentResult>(await controller.GetPaymentReceiptHtml("RLRECENT", true, CancellationToken.None));
+        Assert.Equal("receipt-RLRECENT.html", html.FileDownloadName);
+        var afterSave = await controller.GetCompletedBookings(CancellationToken.None);
+        var recentAfterSave = Assert.IsType<List<AdminBooking>>(Assert.IsType<OkObjectResult>(afterSave.Result).Value).Single(item => item.BookingReference == "RLRECENT");
+        Assert.True(recentAfterSave.HasHtmlReceipt);
+        db.ChangeTracker.Clear();
+        var updated = await db.Bookings.SingleAsync(booking => booking.BookingReference == "RLRECENT");
+        Assert.Equal(35.50m, updated.ActualAmountDollars);
+        Assert.Equal(PaymentMethods.Cash, updated.PaymentMethod);
+        var receipt = await db.PaymentReceipts.SingleAsync();
+        Assert.Equal(35.50m, receipt.PaidAmountDollars);
+        Assert.Contains("$35.50", receipt.HtmlContent);
+        Assert.Empty(receipt.ImageSvg);
+        Assert.Null(receipt.PdfContent);
     }
 
     [Fact]

@@ -16,7 +16,7 @@ interface BookingDetails {
   kidsCount: number
   baggageCount: number
   estimatedDistanceMiles: number | null
-  estimatedAmountDollars: number
+  estimatedAmountDollars: number | null
   preferences: string | null
   paymentMethod: PaymentMethod | null
 }
@@ -122,7 +122,7 @@ export default function BookingDetailsDialog({ reference, onClose, onCancelled }
           <div className="ride-panel ride-stat"><RideIcon name="bag" /><div><dt>Baggage</dt><dd>{state.booking.baggageCount}</dd></div></div>
           <div className="ride-panel ride-stat"><RideIcon name="distance" /><div><dt>Est. distance</dt><dd>{state.booking.estimatedDistanceMiles === null ? 'Not available' : <>{state.booking.estimatedDistanceMiles.toLocaleString()} <small>miles</small></>}</dd></div></div>
         </div>
-        <div className="ride-panel ride-amount"><span className="ride-amount-icon" aria-hidden="true">$</span><div><dt>Estimated amount</dt><dd>{state.booking.estimatedAmountDollars.toLocaleString('en-US', { style: 'currency', currency: 'USD' })}</dd></div></div>
+        <div className="ride-panel ride-amount"><span className="ride-amount-icon" aria-hidden="true">$</span><div><dt>Estimated amount</dt><dd>{state.booking.estimatedAmountDollars === null ? 'Not available' : state.booking.estimatedAmountDollars.toLocaleString('en-US', { style: 'currency', currency: 'USD' })}</dd></div></div>
         <div className="ride-panel ride-preferences"><dt>Payment method</dt><dd>{paymentMethodLabel(state.booking.paymentMethod)}</dd></div>
         {state.booking.preferences && <div className="ride-panel ride-preferences"><dt>Preferences</dt><dd>{state.booking.preferences}</dd></div>}
       </dl>}

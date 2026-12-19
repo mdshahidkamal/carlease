@@ -10,4 +10,6 @@ public class PaymentReceipt
     public DateTime IssuedAtUtc { get; set; }
     public Guid IssuedByAdminId { get; set; }
     public string ImageSvg { get; set; } = string.Empty;
+    public byte[]? PdfContent { get; set; }
+    public string? HtmlContent { get; set; }
 }

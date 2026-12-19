@@ -9,4 +9,7 @@ public sealed record TransactionalEmailMessage(
     string Recipient,
     string Subject,
     string HtmlBody,
-    string TextBody);
+    string TextBody,
+    TransactionalEmailAttachment? Attachment = null);
+
+public sealed record TransactionalEmailAttachment(string FileName, string ContentType, byte[] Content);

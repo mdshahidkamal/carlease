@@ -15,6 +15,41 @@ public sealed class BookingEmailNotificationService(
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly EmailNotificationOptions settings = options.Value;
 
+    public Task<bool> EnqueuePaymentReceiptAsync(
+        ApplicationDbContext db, Booking booking, PaymentReceipt receipt, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!settings.TransactionalNotificationsEnabled)
+            return Task.FromResult(false);
+
+        if (!TryNormalizeAddress(booking.Customer.Email, out var recipient))
+        {
+            logger.LogWarning("Skipping payment receipt email. BookingReference {BookingReference} Recipient {Recipient}",
+                booking.BookingReference, MaskAddress(booking.Customer.Email));
+            return Task.FromResult(false);
+        }
+
+        if (string.IsNullOrWhiteSpace(receipt.HtmlContent))
+            throw new InvalidOperationException("The payment receipt HTML is missing.");
+        var snapshot = new PaymentReceiptEmailSnapshot(booking.BookingReference, booking.Customer.CustomerName, HtmlContent: receipt.HtmlContent);
+        var createdAtUtc = DateTime.UtcNow;
+        db.TransactionalEmailOutbox.Add(new TransactionalEmailOutbox
+        {
+            EventKey = $"{booking.Id:N}:{BookingEmailEventTypes.PaymentReceipt}:{Guid.NewGuid():N}",
+            BookingId = booking.Id,
+            BookingReference = booking.BookingReference,
+            EventType = BookingEmailEventTypes.PaymentReceipt,
+            Recipient = recipient,
+            Subject = templates.GetPaymentReceiptSubject(snapshot.BookingReference),
+            Payload = JsonSerializer.Serialize(snapshot, JsonOptions),
+            CreatedAtUtc = createdAtUtc,
+            NextAttemptAtUtc = createdAtUtc
+        });
+        logger.LogInformation("Queued payment receipt email. BookingReference {BookingReference} Recipient {Recipient} CreatedAtUtc {CreatedAtUtc}",
+            booking.BookingReference, MaskAddress(recipient), createdAtUtc);
+        return Task.FromResult(true);
+    }
+
     public Task EnqueueBookingCreatedAsync(ApplicationDbContext db, Booking booking, CancellationToken cancellationToken) =>
         EnqueueAsync(db, booking, BookingEmailEventTypes.BookingCreated, string.Empty, booking.Status, null,
             [booking.Customer.Email, settings.AdminNotificationEmail], cancellationToken);

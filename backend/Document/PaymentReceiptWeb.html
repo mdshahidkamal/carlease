@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Payment receipt {{BookingId}} - Royal Limo Service</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #e9edf0; color: #0c1118; font-family: Arial, Helvetica, sans-serif; }
+    .receipt { max-width: 768px; margin: 24px auto; background: white; box-shadow: 0 4px 20px #0002; }
+    .banner { display: block; width: 100%; height: auto; }
+    .content { padding: 14px 21px 20px; }
+    .heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-bottom: 12px; border-bottom: 1px solid #aeb9c4; }
+    .heading-main { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .receipt-icon { width: 44px; height: 50px; color: #bc101c; flex: none; }
+    h1 { margin: 0; font-size: 30px; line-height: 1.1; }
+    .intro { margin: 5px 0 0; font-size: 14px; }
+    .receipt-number { flex: 0 1 270px; padding: 8px 12px; background: #f3f5f7; border: 1px solid #c9d1da; border-radius: 9px; overflow-wrap: anywhere; }
+    .receipt-number small, .booking-item small { display: block; font-size: 12px; }
+    .receipt-number strong { font-size: 15px; }
+    .booking-bar { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 12px 0; border-bottom: 1px solid #aeb9c4; }
+    .booking-item { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 0 9px; border-left: 1px solid #aeb9c4; }
+    .booking-item:first-child { padding-left: 5px; border-left: 0; }
+    .booking-item strong { display: block; font-size: 13px; overflow-wrap: anywhere; }
+    .icon { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .panels { display: grid; grid-template-columns: 1fr 1.1fr; gap: 15px 13px; padding-top: 15px; }
+    .panel { min-width: 0; border: 1px solid #c5ced8; border-radius: 9px; overflow: hidden; }
+    .panel h2 { display: flex; align-items: center; gap: 10px; height: 32px; margin: 0; padding: 5px 12px; color: white; font-size: 15px; background: linear-gradient(#273341, #0c141e); }
+    .panel h2 .icon { width: 19px; height: 19px; }
+    .panel-body { padding: 8px 12px 10px; }
+    .detail { display: grid; grid-template-columns: minmax(78px, .7fr) minmax(0, 1.3fr); gap: 8px; padding: 5px 4px; border-bottom: 1px solid #d5dce2; font-size: 13px; }
+    .detail:last-child { border-bottom: 0; }
+    .value { overflow-wrap: anywhere; }
+    .ride .value { font-weight: bold; }
+    .point { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 9px; padding: 4px 3px; }
+    .marker { color: #008d13; width: 20px; height: 20px; fill: currentColor; }
+    .marker.end { color: #c90010; }
+    .point small { display: block; font-size: 11px; }
+    .point strong { font-size: 14px; overflow-wrap: anywhere; }
+    .trip-extra { margin: 7px 0 0; padding: 7px 8px; border-radius: 7px; background: #e7f0f4; font-size: 12px; }
+    .trip-extra div + div { margin-top: 4px; }
+    .pay-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; padding: 9px 4px; border-bottom: 1px solid #d5dce2; font-size: 14px; }
+    .pay-row:last-child { border-bottom: 0; }
+    .total-label { font-weight: bold; }
+    .total-label small { display: block; font-size: 11px; font-style: italic; font-weight: normal; }
+    .amount { max-width: 100%; padding: 5px 18px; border-radius: 8px; color: white; background: linear-gradient(#273c4d, #0b1824); font-size: 25px; font-weight: bold; overflow-wrap: anywhere; }
+    .status { padding: 5px 22px; border-radius: 7px; color: white; background: linear-gradient(#259300, #045700); font-weight: bold; }
+    .footer { margin-top: 22px; padding-top: 14px; border-top: 1px solid #b9c3ce; text-align: center; }
+    .contact { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px 24px; font-size: 12px; overflow-wrap: anywhere; }
+    .thanks { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 12px 0 2px; color: #c40010; font: italic 36px/1.1 Georgia, 'Times New Roman', serif; }
+    .thanks::before, .thanks::after { content: ''; width: 80px; height: 1px; background: #c40010; }
+    .footer-note { margin: 4px 0 0; font-size: 10px; font-weight: bold; letter-spacing: 3px; }
+    @media (max-width: 600px) {
+      .receipt { margin: 0; box-shadow: none; }
+      .content { padding: 12px; }
+      .heading { align-items: flex-start; flex-direction: column; }
+      .receipt-number { flex-basis: auto; width: 100%; }
+      h1 { font-size: 25px; }
+      .booking-bar { grid-template-columns: 1fr 1fr; gap: 10px 0; }
+      .booking-item:nth-child(3) { border-left: 0; }
+      .panels { grid-template-columns: 1fr; }
+      .thanks { font-size: 30px; }
+    }
+    @media print {
+      @page { size: A4; margin: 8mm; }
+      body { background: white; }
+      .receipt { max-width: none; margin: 0; box-shadow: none; }
+      .panel, .booking-bar, .heading, .footer { break-inside: avoid; }
+      * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+    }
+  </style>
+</head>
+<body>
+<main class="receipt">
+  <img class="banner" src="data:image/jpeg;base64,{{BannerData}}" alt="Royal Limo Service">
+  <div class="content">
+    <header class="heading">
+      <div class="heading-main">
+        <svg class="receipt-icon" viewBox="0 0 44 50" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 3h36v43l-6-4-6 4-6-4-6 4-6-4-6 4zM11 13h22M11 21h22M11 29h13"/></svg>
+        <div><h1>Payment Receipt</h1><p class="intro">Thank you for booking with Royal Limo Service.</p></div>
+      </div>
+      <div class="receipt-number"><small>Receipt No.</small><strong>{{ReceiptNumber}}</strong></div>
+    </header>
+    <section class="booking-bar" aria-label="Booking dates">
+      <div class="booking-item"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v16H3zM7 2v6m10-6v6M3 10h18M7 14h2m3 0h2m3 0h1M7 17h2m3 0h2"/></svg><div><small>Booking ID</small><strong>{{BookingId}}</strong></div></div>
+      <div class="booking-item"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v16H3zM7 2v6m10-6v6M3 10h18M7 14h2m3 0h2m3 0h1M7 17h2m3 0h2"/></svg><div><small>Booking Date</small><strong>{{BookingDate}}</strong></div></div>
+      <div class="booking-item"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v16H3zM7 2v6m10-6v6M3 10h18M7 14h2m3 0h2m3 0h1M7 17h2m3 0h2"/></svg><div><small>Ride Date</small><strong>{{RideDate}}</strong></div></div>
+      <div class="booking-item"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 3"/></svg><div><small>Ride Time</small><strong>{{RideTime}}</strong></div></div>
+    </section>
+    <div class="panels">
+      <section class="panel">
+        <h2><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2z"/></svg>Customer Details</h2>
+        <div class="panel-body"><div class="detail"><span>Name</span><span class="value">{{CustomerName}}</span></div><div class="detail"><span>Phone</span><span class="value">{{CustomerPhone}}</span></div><div class="detail"><span>Email</span><span class="value">{{CustomerEmail}}</span></div></div>
+      </section>
+      <section class="panel ride">
+        <h2><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16H2v-5l3-2 2-5h10l2 5 3 2v5h-2M5 16h14M5 16v3m14-3v3M5 9h14M7 13h1m8 0h1"/></svg>Ride / Booking Details</h2>
+        <div class="panel-body"><div class="detail"><span>Vehicle</span><span class="value">{{VehicleName}}</span></div><div class="detail"><span>Passengers</span><span class="value">{{PassengerCount}}</span></div><div class="detail"><span>Kids</span><span class="value">{{KidsCount}}</span></div><div class="detail"><span>Baggage</span><span class="value">{{BaggageCount}}</span></div></div>
+      </section>
+      <section class="panel">
+        <h2><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s7-6.5 7-13A7 7 0 0 0 5 9c0 6.5 7 13 7 13z"/><circle cx="12" cy="9" r="2"/></svg>Trip Details</h2>
+        <div class="panel-body">
+          <div class="point"><svg class="marker" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a8 8 0 0 0-8 8c0 5 8 12 8 12s8-7 8-12a8 8 0 0 0-8-8zm0 11a3 3 0 1 1 0-6 3 3 0 0 1 0 6z"/></svg><div><small>From</small><strong>{{PickupLocation}}</strong></div></div>
+          <div class="point"><svg class="marker end" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a8 8 0 0 0-8 8c0 5 8 12 8 12s8-7 8-12a8 8 0 0 0-8-8zm0 11a3 3 0 1 1 0-6 3 3 0 0 1 0 6z"/></svg><div><small>To</small><strong>{{DropoffLocation}}</strong></div></div>
+          <div class="trip-extra"><div>Via: <strong>{{Via}}</strong></div><div>Estimated distance: <strong>{{TripDistance}}</strong></div><div>Estimated duration: <strong>{{TripDuration}}</strong></div></div>
+        </div>
+      </section>
+      <section class="panel">
+        <h2><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 9h20M6 15h5"/></svg>Payment Details</h2>
+        <div class="panel-body"><div class="pay-row"><span>Payment Method</span><strong>{{PaymentMethod}}</strong></div><div class="pay-row"><span class="total-label">Total Amount<small>Inclusive of all taxes</small></span><span class="amount">{{CurrencySymbol}}{{TotalAmount}}</span></div><div class="pay-row"><strong>Payment Status</strong><span class="status">{{PaymentStatus}}</span></div></div>
+      </section>
+    </div>
+    <footer class="footer"><div class="contact"><span>{{BusinessEmail}}</span><span>{{BusinessWebsite}}</span></div><p class="thanks">Thank You!</p><p class="footer-note">FOR CHOOSING ROYAL LIMO SERVICE</p></footer>
+  </div>
+</main>
+</body>
+</html>

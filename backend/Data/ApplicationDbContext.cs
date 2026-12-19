@@ -9,6 +9,8 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
 
     public DbSet<BookingStatusHistory> BookingStatusHistories => Set<BookingStatusHistory>();
 
+    public DbSet<PaymentReceipt> PaymentReceipts => Set<PaymentReceipt>();
+
     public DbSet<TransactionalEmailOutbox> TransactionalEmailOutbox => Set<TransactionalEmailOutbox>();
 
     public DbSet<Vehicle> Vehicles => Set<Vehicle>();
@@ -42,6 +44,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         booking.Property(x => x.PickupTimeZoneId).HasMaxLength(100);
         booking.Property(x => x.EstimatedDistanceMiles).HasColumnName("EstimatedDistance_Miles").HasPrecision(12, 2);
         booking.Property(x => x.EstimatedAmountDollars).HasColumnName("EstimatedAmount_Dollars").HasPrecision(12, 2);
+        booking.Property(x => x.ActualAmountDollars).HasColumnName("ActualAmount_Dollars").HasPrecision(12, 2);
         booking.HasIndex(x => x.CustomerId);
         booking.HasOne(x => x.Customer)
             .WithMany(x => x.Bookings)
@@ -61,6 +64,15 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         history.Property(x => x.Reason).HasMaxLength(100).IsRequired();
         history.Property(x => x.ChangedBy).HasMaxLength(100).IsRequired();
         history.HasOne(x => x.Booking).WithMany().HasForeignKey(x => x.BookingId).OnDelete(DeleteBehavior.Restrict);
+
+        var receipt = modelBuilder.Entity<PaymentReceipt>();
+        receipt.HasKey(x => x.Id);
+        receipt.HasIndex(x => x.BookingId).IsUnique();
+        receipt.Property(x => x.PaidAmountDollars).HasPrecision(12, 2);
+        receipt.Property(x => x.PaymentMethod).HasMaxLength(20).IsRequired();
+        receipt.Property(x => x.ImageSvg).IsRequired();
+        receipt.HasOne(x => x.Booking).WithMany().HasForeignKey(x => x.BookingId).OnDelete(DeleteBehavior.Restrict);
+        receipt.HasOne<AdminLogin>().WithMany().HasForeignKey(x => x.IssuedByAdminId).OnDelete(DeleteBehavior.Restrict);
 
         var emailOutbox = modelBuilder.Entity<TransactionalEmailOutbox>();
         emailOutbox.ToTable("TransactionalEmailOutbox", table =>

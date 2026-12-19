@@ -136,7 +136,8 @@ public class BookingAutoRejectTests
                   "Id" uuid PRIMARY KEY, "BookingReference" text NOT NULL, "CustomerId" uuid NOT NULL,
                   "Pickup" text NOT NULL, "PickupPlaceId" text, "PickupLatitude" double precision, "PickupLongitude" double precision,
                   "Via" text, "Dropoff" text NOT NULL, "DropoffPlaceId" text, "DropoffLatitude" double precision, "DropoffLongitude" double precision,
-                  "EstimatedDistance_Miles" numeric, "EstimatedAmount_Dollars" numeric NOT NULL, "PickupDateTime" timestamptz NOT NULL,
+                  "EstimatedDistance_Miles" numeric, "EstimatedAmount_Dollars" numeric NOT NULL, "ActualAmount_Dollars" numeric, "PickupDateTime" timestamptz NOT NULL,
+                  "PickupTimeZoneId" text, "PaymentMethod" text,
                   "VehicleType" text NOT NULL, "VehicleId" uuid, "PassengerCount" integer NOT NULL, "KidsCount" integer NOT NULL,
                   "BaggageCount" integer NOT NULL, "Preferences" text, "Status" text NOT NULL, "CreatedAtUtc" timestamptz NOT NULL
                 );

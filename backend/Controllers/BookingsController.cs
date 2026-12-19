@@ -35,6 +35,33 @@ public class BookingsController(ApplicationDbContext db, BookingEmailNotificatio
         return Ok(bookings);
     }
 
+    [HttpGet("receipts")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> GetMyReceipts(CancellationToken cancellationToken)
+    {
+        var session = await FindSessionAsync(cancellationToken);
+        if (session is null) return Unauthorized(new { message = "Please sign in to view your receipts." });
+        var receipts = await db.PaymentReceipts.AsNoTracking()
+            .Where(x => x.Booking.CustomerId == session.CustomerId && x.Booking.Status == "COMPLETED" && x.Booking.ActualAmountDollars != null)
+            .OrderByDescending(x => x.IssuedAtUtc)
+            .Select(x => new { x.Booking.BookingReference, x.IssuedAtUtc, HasHtmlReceipt = x.HtmlContent != null })
+            .ToListAsync(cancellationToken);
+        return Ok(receipts);
+    }
+
+    [HttpGet("{bookingReference}/receipt/html")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> GetMyReceiptHtml(string bookingReference, bool download, CancellationToken cancellationToken)
+    {
+        var session = await FindSessionAsync(cancellationToken);
+        if (session is null) return Unauthorized(new { message = "Please sign in to view your receipt." });
+        var html = await db.PaymentReceipts.AsNoTracking()
+            .Where(x => x.Booking.CustomerId == session.CustomerId && x.Booking.BookingReference == bookingReference && x.Booking.Status == "COMPLETED" && x.Booking.ActualAmountDollars != null)
+            .Select(x => x.HtmlContent).SingleOrDefaultAsync(cancellationToken);
+        if (html is null) return NotFound(new { message = "An HTML receipt is not available." });
+        return ReceiptHtmlResponse.Create(Response, html, bookingReference, download);
+    }
+
     [HttpGet("{bookingReference}")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<ActionResult<CustomerBookingDetails>> GetMyBooking(string bookingReference, CancellationToken cancellationToken)

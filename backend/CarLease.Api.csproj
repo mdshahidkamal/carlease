@@ -23,6 +23,8 @@
 
   <ItemGroup>
     <Folder Include="Document\" />
+    <EmbeddedResource Include="Document\PaymentReceiptWeb.html" />
+    <EmbeddedResource Include="Document\ReceiptBanner.jpg" />
   </ItemGroup>
 
 </Project>

@@ -45,4 +45,5 @@ EXPOSE 8080
 COPY --from=api-build /app/publish ./
 COPY --from=frontend-build /src/frontend/dist ./wwwroot
 
+USER $APP_UID
 ENTRYPOINT ["dotnet", "CarLease.Api.dll"]

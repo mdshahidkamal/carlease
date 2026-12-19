@@ -87,7 +87,7 @@ public sealed class TransactionalEmailOutboxProcessor(
         try
         {
             messageId = await sender.SendAsync(
-                new TransactionalEmailMessage(notification.Recipient, notification.Subject, rendered.HtmlBody, rendered.TextBody),
+                new TransactionalEmailMessage(notification.Recipient, notification.Subject, rendered.HtmlBody, rendered.TextBody, rendered.Attachment),
                 cancellationToken);
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)

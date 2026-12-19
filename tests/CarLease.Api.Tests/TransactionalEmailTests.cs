@@ -52,13 +52,15 @@ public class TransactionalEmailTests
         Assert.Contains("12:30 PM (UTC-05:00)", rendered.TextBody);
     }
 
-    [Fact]
-    public void Template_UsesIndianPickupTimeZoneAcrossDateBoundary()
+    [Theory]
+    [InlineData("Asia/Calcutta")]
+    [InlineData("Asia/Kolkata")]
+    public void Template_UsesIndianPickupTimeZoneAcrossDateBoundary(string timeZoneId)
     {
         var snapshot = CreateSnapshot() with
         {
             PickupDateTime = new DateTime(2024, 1, 15, 20, 0, 0, DateTimeKind.Utc),
-            PickupTimeZoneId = "Asia/Calcutta"
+            PickupTimeZoneId = timeZoneId
         };
         var rendered = new BookingEmailTemplateService().Render(
             BookingEmailEventTypes.BookingCreated,

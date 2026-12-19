@@ -192,7 +192,7 @@ public sealed class BookingEmailTemplateService
     private static string FormatPickupTime(BookingEmailSnapshot booking)
     {
         var pickupTime = GetPickupTime(booking);
-        if (!TryGetTimeZone(booking.PickupTimeZoneId, out var timeZone))
+        if (!BookingTimeZone.TryFind(booking.PickupTimeZoneId, out var timeZone))
             return pickupTime.ToString("h:mm tt 'UTC'", CultureInfo.InvariantCulture);
 
         var offset = timeZone.GetUtcOffset(DateTime.SpecifyKind(booking.PickupDateTime, DateTimeKind.Utc));
@@ -203,21 +203,9 @@ public sealed class BookingEmailTemplateService
     private static DateTime GetPickupTime(BookingEmailSnapshot booking)
     {
         var pickupUtc = DateTime.SpecifyKind(booking.PickupDateTime, DateTimeKind.Utc);
-        return TryGetTimeZone(booking.PickupTimeZoneId, out var timeZone)
+        return BookingTimeZone.TryFind(booking.PickupTimeZoneId, out var timeZone)
             ? TimeZoneInfo.ConvertTimeFromUtc(pickupUtc, timeZone)
             : pickupUtc;
-    }
-
-    private static bool TryGetTimeZone(string? timeZoneId, out TimeZoneInfo timeZone)
-    {
-        if (!string.IsNullOrWhiteSpace(timeZoneId) && TimeZoneInfo.TryFindSystemTimeZoneById(timeZoneId, out var found))
-        {
-            timeZone = found;
-            return true;
-        }
-
-        timeZone = TimeZoneInfo.Utc;
-        return false;
     }
 
     private static string FormatDistance(decimal? distance) => distance is null

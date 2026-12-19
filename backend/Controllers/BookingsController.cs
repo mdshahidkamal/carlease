@@ -132,7 +132,7 @@ public class BookingsController(ApplicationDbContext db, BookingEmailNotificatio
         if (estimatedAmount > 9999999999.99m)
             return BadRequest(new { message = "The estimated amount exceeds the supported limit. Please contact us." });
         var pickupTimeZoneId = request.PickupTimeZoneId?.Trim();
-        if (!string.IsNullOrEmpty(pickupTimeZoneId) && !TimeZoneInfo.TryFindSystemTimeZoneById(pickupTimeZoneId, out _))
+        if (!string.IsNullOrEmpty(pickupTimeZoneId) && !BookingTimeZone.TryFind(pickupTimeZoneId, out _))
             return BadRequest(new { message = "Please provide a valid pickup time zone." });
 
         var booking = new Booking

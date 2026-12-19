@@ -359,6 +359,7 @@ public class BookingsControllerTests
 
     [Theory]
     [InlineData("Asia/Calcutta")]
+    [InlineData("Asia/Kolkata")]
     [InlineData("America/New_York")]
     [InlineData("UTC")]
     public async Task Create_AcceptsAndPersistsBrowserTimeZone(string timeZoneId)
